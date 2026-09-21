@@ -59,6 +59,12 @@ int PHASE_AWAIT_HUNT = 2
 int BOS_FORMING = 0
 int BOS_COMPLETE = 1
 int BOS_CONFIRMED = 2
+// A matched pivot pair does not become a liquidity line immediately: it must
+// first wait for the higher high between the two pivots to be hunted. This
+// state machine is intentionally separate from BoS/CHoCH and pivot states so
+// future confirmation rules can add states here without touching them.
+int LIQUIDITY_PENDING_HUNT = 0
+int LIQUIDITY_CONFIRMED = 1
 
 type Pivot
     int createdBar
@@ -126,6 +132,20 @@ type HistoricalLiquidityLine
     float level
     line drawing
 
+// A queued pivot pair awaiting confirmation. Identity and level fields are
+// captured once, at queueing time, so they stay stable even if a pivot's own
+// mutable state (e.g. a still-PENDING running-low) later changes.
+type LiquidityCandidate
+    string key
+    int olderPivotId
+    int newerPivotId
+    int olderPivotBar
+    int newerPivotBar
+    float level
+    float guardHigh
+    int guardHighBar
+    int state
+
 //=============================================================================
 // STORAGE
 //=============================================================================
@@ -156,6 +176,10 @@ var int independentChochBeforePotentialBosSectionId = na
 var map<string, int> historicalLineSequenceByKey = map.new<string, int>()
 var array<HistoricalLiquidityLine> historicalLiquidityLines = array.new<HistoricalLiquidityLine>()
 var int nextHistoricalLineSequence = 1
+// Pending liquidity-line candidates, keyed the same way as historical lines,
+// so a pair is never queued twice and never re-queued once confirmed.
+var map<string, int> pendingLiquidityCandidateIndexByKey = map.new<string, int>()
+var array<LiquidityCandidate> pendingLiquidityCandidates = array.new<LiquidityCandidate>()
 var bool initialized = false
 var int direction = na
 var int directionSinceIndex = na
@@ -466,12 +490,10 @@ f_pairIsValid(int olderId, int newerId) =>
 f_historicalLineKey(int olderId, int olderBar, int newerId, int newerBar) =>
     str.tostring(olderId) + "@" + str.tostring(olderBar) + ":" + str.tostring(newerId) + "@" + str.tostring(newerBar)
 
-f_recordHistoricalLiquidityLine(int olderId, int newerId) =>
-    Pivot older = array.get(candidates, olderId)
-    Pivot newer = array.get(candidates, newerId)
-    float level = f_pivotLevel(older)
-    int olderBar = f_pivotCandle(older)
-    int newerBar = f_pivotCandle(newer)
+// Records an already-confirmed liquidity line. Only called after a
+// LiquidityCandidate reaches LIQUIDITY_CONFIRMED, never directly from the
+// pairing scan.
+f_recordHistoricalLiquidityLine(int olderId, int newerId, int olderBar, int newerBar, float level) =>
     string key = f_historicalLineKey(olderId, olderBar, newerId, newerBar)
     if not map.contains(historicalLineSequenceByKey, key)
         int sequenceNumber = nextHistoricalLineSequence
@@ -482,6 +504,65 @@ f_recordHistoricalLiquidityLine(int olderId, int newerId) =>
         HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, drawing = drawing)
         array.push(historicalLiquidityLines, liquidity)
         map.put(historicalLineSequenceByKey, key, sequenceNumber)
+
+// Highest high across the closed range [fromBar, toBar] — the guard level a
+// candidate pair must sweep before its liquidity line is confirmed.
+f_higherHighBetween(int fromBar, int toBar) =>
+    float outLevel = na
+    int outIndex = na
+    if fromBar <= toBar
+        outLevel := f_highAt(fromBar)
+        outIndex := fromBar
+        if toBar > fromBar
+            for index = fromBar + 1 to toBar
+                float candidateHigh = f_highAt(index)
+                if not na(candidateHigh) and candidateHigh > outLevel
+                    outLevel := candidateHigh
+                    outIndex := index
+    [outLevel, outIndex]
+
+// A guard high can already have been swept by the time its pair first
+// becomes eligible, since eligibility depends on pivot state, not on price
+// action. This checks every candle after the guard-high candle up to now.
+f_guardHighHuntedInRange(float guardHigh, int fromBar, int toBar) =>
+    bool hunted = false
+    if fromBar <= toBar
+        for index = fromBar to toBar
+            if f_highHunted(f_highAt(index), guardHigh)
+                hunted := true
+                break
+    hunted
+
+// Queues a matched pivot pair as a liquidity-line candidate. The pair does
+// not become a historical line until its guard high is hunted; this keeps
+// the confirmation rule isolated from the pairing scan and easy to extend
+// with additional states later (e.g. an invalidation rule).
+f_queueLiquidityCandidate(int olderId, int newerId) =>
+    Pivot older = array.get(candidates, olderId)
+    Pivot newer = array.get(candidates, newerId)
+    float level = f_pivotLevel(older)
+    int olderBar = f_pivotCandle(older)
+    int newerBar = f_pivotCandle(newer)
+    string key = f_historicalLineKey(olderId, olderBar, newerId, newerBar)
+    if not map.contains(historicalLineSequenceByKey, key) and not map.contains(pendingLiquidityCandidateIndexByKey, key)
+        [guardHigh, guardHighBar] = f_higherHighBetween(olderBar, newerBar)
+        bool alreadyHunted = f_guardHighHuntedInRange(guardHigh, guardHighBar + 1, bar_index)
+        int initialState = alreadyHunted ? LIQUIDITY_CONFIRMED : LIQUIDITY_PENDING_HUNT
+        LiquidityCandidate candidate = LiquidityCandidate.new(key = key, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, guardHigh = guardHigh, guardHighBar = guardHighBar, state = initialState)
+        array.push(pendingLiquidityCandidates, candidate)
+        map.put(pendingLiquidityCandidateIndexByKey, key, array.size(pendingLiquidityCandidates) - 1)
+        if alreadyHunted
+            f_recordHistoricalLiquidityLine(olderId, newerId, olderBar, newerBar, level)
+
+// Advances one candidate by a single state-machine step. Only the
+// pending -> confirmed transition exists today; future rules can add more
+// states here without changing f_queueLiquidityCandidate or the pairing scan.
+f_advanceLiquidityCandidate(int candidateIndex) =>
+    LiquidityCandidate candidate = array.get(pendingLiquidityCandidates, candidateIndex)
+    if candidate.state == LIQUIDITY_PENDING_HUNT and f_highHunted(high, candidate.guardHigh)
+        candidate.state := LIQUIDITY_CONFIRMED
+        array.set(pendingLiquidityCandidates, candidateIndex, candidate)
+        f_recordHistoricalLiquidityLine(candidate.olderPivotId, candidate.newerPivotId, candidate.olderPivotBar, candidate.newerPivotBar, candidate.level)
 
 f_sortPivotIdsByCandle(array<int> pivotIds) =>
     if array.size(pivotIds) > 1
@@ -516,7 +597,7 @@ f_matchHistoricalSection(int sectionId) =>
                         if not matched and not array.get(consumed, olderPos)
                             int olderId = array.get(eligiblePivotIds, olderPos)
                             if f_pairIsValid(olderId, newerId)
-                                f_recordHistoricalLiquidityLine(olderId, newerId)
+                                f_queueLiquidityCandidate(olderId, newerId)
                                 array.set(consumed, olderPos, true)
                                 array.set(consumed, newerPos, true)
                                 matched := true
@@ -916,6 +997,19 @@ if barstate.isconfirmed and (pivotDataChanged or sectionDataChanged) and array.s
         if section.liquidityDirty
             f_matchHistoricalSection(sectionId)
 
+//=============================================================================
+// MAIN: LIQUIDITY CANDIDATE CONFIRMATION
+//=============================================================================
+
+// Guard-high hunts are driven by price action alone, so every pending
+// candidate is re-checked every confirmed bar regardless of pivot/section
+// changes.
+if barstate.isconfirmed and array.size(pendingLiquidityCandidates) > 0
+    for candidateIndex = 0 to array.size(pendingLiquidityCandidates) - 1
+        LiquidityCandidate candidate = array.get(pendingLiquidityCandidates, candidateIndex)
+        if candidate.state == LIQUIDITY_PENDING_HUNT
+            f_advanceLiquidityCandidate(candidateIndex)
+
 plot(showDebug ? dbgDirection : na, "Direction (1 up / -1 down)", display = display.data_window)
 plot(showDebug ? dbgLastBosLevel : na, "Last BOS level", display = display.data_window)
 plot(showDebug and not na(dbgLastBosStartIndex) ? dbgLastBosStartIndex : na, "Last BOS start index", display = display.data_window)
@@ -929,6 +1023,7 @@ plot(showDebug ? array.size(independentChochRecords) : na, "iCHoCH records", dis
 plot(showDebug ? bosPhase : na, "BOS phase", display = display.data_window)
 plot(showDebug ? array.size(historicalLiquidityLines) : na, "Historical liquidity lines", display = display.data_window)
 plot(showDebug ? nextHistoricalLineSequence - 1 : na, "Last historical line sequence", display = display.data_window)
+plot(showDebug ? array.size(pendingLiquidityCandidates) : na, "Liquidity line candidates (all)", display = display.data_window)
 plot(showDebug ? array.size(liquiditySections) : na, "BoS / iCHoCH sections", display = display.data_window)
 plot(showDebug ? array.size(alivePivotIds) : na, "Alive pivots", display = display.data_window)
 plot(showDebug ? array.size(pendingBullishPivotIds) : na, "Potential bullish pivots", display = display.data_window)
