@@ -1,186 +1,87 @@
 # Bullish Scenario Detection — Implementation Reference
 
-This reference documents the bullish-scenario feature implemented in:
+This reference documents the shared bullish-scenario behavior in:
 
-- [`Bullish_Liquidity_Lines_Level_1_v2.pine`](Bullish_Liquidity_Lines_Level_1_v2.pine)
-- [`Bullish_Liquidity_Lines_Level_2_v2.pine`](Bullish_Liquidity_Lines_Level_2_v2.pine)
+- [`Bullish_Liquidity_Lines_v2.pine`](Bullish_Liquidity_Lines_v2.pine)
+- [`Bullish_Scenarios_T2.pine`](Bullish_Scenarios_T2.pine), for its retained Type 1 path
 
-It describes the implemented behavior, rather than prescribing a discretionary trading interpretation. The scripts evaluate only confirmed bars.
+The scripts evaluate closed bars only.
 
-## Agreed decisions
+> **Type 2 boundary rule:** This document describes the retained Type 1
+> liquidity-line path only. Type 2 zones in
+> [`Bullish_Scenarios_T2.pine`](Bullish_Scenarios_T2.pine) use a separate
+> state machine: a lower-boundary hunt invalidates a zone in every pending
+> state (`WAIT_ABOVE`, `WAIT_ENTRY`, or `WAIT_PIVOT`), including on a candle
+> that also hunts a Type 2 target. See
+> [`README_Bullish_Scenarios_T2.md`](README_Bullish_Scenarios_T2.md)
+> for its complete rules.
 
-The following is the decision record from the design questions and answers. It is phrased as the effective question and agreed answer, rather than as a verbatim chat transcript.
+## Scope and state
 
-| Design question | Agreed answer implemented |
-| --- | --- |
-| Which liquidity lines can create a scenario? | Every **final historical** liquidity line in the respective script. Forming lines cannot create scenarios. |
-| Does each script use the other script's lines? | No. Level 1 and Level 2 run independently and use only their own final lines. |
-| Which confirmation reference is used: a pivot, BoS, CHoCH, or iCHoCH? | A bearish pivot high. BoS/CHoCH/iCHoCH remain structural context only and are never confirmation targets. |
-| What does “most recent bearish pivot” mean? | The eligible bearish pivot with the latest **actual pivot candle**, not the latest candidate creation or confirmation bar. If two IDs share that candle, the higher ID is selected as a deterministic tie-breaker. |
-| May a target pivot be pending/forming? | Yes. A pending pivot uses its running high and running-high candle; an alive pivot uses its confirmed pivot high and pivot candle. |
-| May the target form after the liquidity sweep? | Yes, provided it exists before the later confirmation bar is processed. |
-| Must a target be above the swept liquidity level? | Yes, strictly above it. Equality is not eligible. |
-| Can the liquidity-sweep candle itself confirm? | No. A scenario opens on that candle and is first evaluated for confirmation on a later closed bar. |
-| Does confirmation by sweeping an alive bearish target invalidate that target? | Yes. The scenario selects it from pre-bar state, then the target's normal lifecycle marks it `DEAD` on the same candle. |
-| Can a source line produce several scenarios after repeated sweeps? | No. Every immutable final-line key can create exactly one scenario for the life of the indicator calculation, regardless of whether it later confirms or fails. |
-| What sweep comparison is used? | The existing `Touch counts as hunt` setting. Disabled means strict penetration (`<` for lows and `>` for highs); enabled allows equality (`<=` / `>=`). |
-| What happens when failure and confirmation occur on one candle? | Failure wins. The scenario becomes failed and does not confirm. |
-| What does Level 2 use as its liquidity sweep level? | Its stored older-pivot liquidity level, not the price projected by its diagonal line drawing. |
+Only a confirmed liquidity line can open a scenario. It does so once, when price sweeps the line's stored older-pivot-low level under `Touch counts as hunt`. Pending/forming lines never qualify; the source line normally remains after the scenario resolves. A Level 1 provisional rebuild can later remove its source line, but an already-open scenario continues independently. Level 1 and Level 2 use only their own confirmed lines, and Level 2 compares to the stored level rather than its diagonal drawing's projected price.
 
-## State and data model
+Every scenario is independent and stores its source-line key and immutable source-line sequence ID, sweep bar, combined sequence low, sequence phase, optional linked bearish-pivot ID, state, and one label. Several source lines swept by one candle create separate scenarios. A source-line key can never open a second scenario.
 
-Each script adds two internal record types.
+Terminology: scenarios are **pending**, then **confirmed** or **rejected**; a bearish candidate is **pending**, then **confirmed** or **invalidated**. “Waiting” names a pending phase only.
 
-### Bearish pivot
+## Red-to-green candidate path
 
-`BearishPivot` mirrors the bearish-pivot detector. It stores a creation bar, candidate bounds, running maximum and its candle, final pivot high and its candle, state, phase, and confirmation bar.
+After opening, a scenario progresses through these phases:
 
-Its possible live states are:
+1. The pending scenario waits for a red candle. If the liquidity-sweep candle is red, it begins the red run immediately; otherwise that candle is not included in a run.
+2. Consecutive red candles form the red run and lower the recorded sequence low.
+3. Consecutive green candles then form the green run and continue lowering the same sequence low.
+4. The first red candle after the green run ends that run, starts the mirrored bearish-pivot candidate, and is immediately checked against the combined sequence low.
+5. The candidate's confirmation rejects the scenario; its invalidation confirms the scenario.
 
-- `PENDING`: a bearish candidate is still forming. For scenario targeting it contributes `runningMax` at `runningMaxBar`.
-- `ALIVE`: confirmed and not yet swept. For scenario targeting it contributes `pivotHigh` at `pivotBar`.
+A doji breaks an in-progress red or green run and returns the scenario to its pending red-run phase. A doji before a red run leaves the scenario pending. The lowest low is the minimum of the qualifying red and green runs only: the first red after the green run and all later candles are comparisons against it, not additions to it.
 
-`INVALID` and `DEAD` pivots are excluded. An alive bearish pivot becomes dead when a later candle hunts its high under the normal bearish-pivot lifecycle.
+## Lower-low and same-candle arbitration
 
-### Bullish scenario
+Once the green run has ended, a candle that sweeps the stored combined sequence low rejects the scenario. This includes the first red that creates the linked bearish candidate and any later candle while it remains pending.
 
-`BullishScenario` stores:
+When one candle both invalidates the linked bearish candidate by sweeping its high and sweeps the combined sequence low, candle direction decides the scenario outcome:
 
-- an internal sequence number;
-- the immutable source liquidity-line key;
-- the stored source liquidity level;
-- the sweep bar;
-- the currently recorded red-sequence low;
-- whether the initial red sequence remains active;
-- state: pending, confirmed, or failed;
-- the confirmation target ID and high, if confirmation occurs; and
-- one optional chart label.
+- green: confirm (`BL1✓` or `BL2✓`);
+- red: reject (`BL1×` or `BL2×`);
+- doji: reject (`BL1×` or `BL2×`).
 
-`scenarioSequenceBySourceLineKey` is the authoritative one-scenario-per-line registry. Once a source key is entered, future sweeps of that line cannot open another scenario.
+This scenario rule is separate from the detector's fixed candidate arbitration:
+for a bearish candidate, green confirms and red/doji invalidate when both its
+levels are hunted. The scenario cannot be left unresolved by candidate
+arbitration.
 
-## Execution order on each confirmed bar
+## Existing independent confirmation path
 
-The order is intentional because it prevents a candle from creating its own bearish confirmation target.
+The existing third path remains available while a scenario is not pending on its linked candidate: a candle may confirm by sweeping the high of the newest eligible **alive** bearish pivot strictly above the source liquidity level. Pending bearish pivots are excluded. Type 1 evaluates before the current candle's pivot transitions and therefore uses the previously live registry. A pivot confirmed, invalidated, moved, or hunted by the current candle becomes visible to this path on the next completed bar.
 
-1. Existing pending scenarios are updated **before** the current candle changes bearish-pivot state. Thus confirmation selects only a pre-bar pending/alive bearish pivot.
-2. Internal bearish pivots process their usual destruction, pending update, confirmation/invalidation, candidate creation, and green-run tracking. If an alive pivot was the scenario target, the same confirmation candle subsequently makes that pivot dead as normal.
-3. Existing bullish pivots and liquidity pairs update. A qualifying pair is either final immediately or remains a forming line until its required high sweep occurs.
-4. Forming liquidity lines that receive their high sweep become final historical lines.
-5. Final lines are checked for a low sweep and may open scenarios. This late placement lets a line that becomes final and is swept on the same bar open a scenario. It still cannot confirm until a later bar.
+## Processing order and chart output
 
-All operations are evaluated on closed bars (`barstate.isconfirmed`).
+On each closed bar, market structure first supplies any structural source events. Type 1 scenarios then open and advance from the pre-reorder liquidity and pre-pivot registries. Liquidity lines are next reordered, followed by pivot processing and hunted-pivot cleanup. Linked Type 1 scenarios then consume the resulting candidate state, including an immediate confirmation on its creation candle. A pending Type 1 scenario remains independent if its confirmed source line is removed during that bar's reorder. This ordering permits concurrent scenarios to share a candidate while preserving per-scenario lows and labels.
 
-## Liquidity-line prerequisite
+### Ordering and reconciliation cautions
 
-The scenario feature is downstream of the existing line-confirmation feature.
+The scripts are single-threaded. “Concurrent scenarios” means several independent records may inspect or share a pivot candidate during the same serial bar pass; it does not mean concurrent execution. Scenario state, line state, and pivot state are separate records, but their visibility is stage-dependent.
 
-1. Two valid bullish pivots qualify for a line according to the script's existing Level 1 or Level 2 matching rules.
-2. The pair is a dashed, configurable-color **forming line** until price sweeps the selected highest high between the pivots. `Include pivot candles in sweep high` controls whether the endpoint pivot candles participate in that maximum.
-3. On that high sweep, the forming line becomes a solid, append-only final historical line.
-4. Only then can a low sweep of the stored older-pivot low open a bullish scenario.
+- A Type 1 scenario created from a pre-reorder confirmed line is valid even if that line is removed later on the same bar. The scenario retains its stored level, key, line ID, sweep bar, and label state.
+- A line added during that bar's Level 1/Level 2 reordering cannot create a Type 1 scenario until a later bar. A removed line cannot open a new scenario after it has been removed.
+- Current-bar pivot transitions are not visible to ordinary Type 1 target selection or liquidity matching until the next completed bar. The linked-candidate resolver is intentionally later: it consumes the candidate lifecycle result after pivot processing.
+- A source-line key is single-use for scenario opening. If a reordered line later reappears with the same key, it retains its line sequence ID but does not open a duplicate scenario.
+- Drawing removal is not logical cancellation. Visuals may disappear after reordering or object-limit trimming while pending scenario records remain active.
 
-For Level 1 the final drawing is horizontal. For Level 2 the drawing is diagonal, but the scenario still compares price with the stored older-pivot low.
+These rules prevent partial same-bar registry changes from cancelling or duplicating a scenario, at the cost of intentional one-bar latency for pivot-driven eligibility changes.
 
-## Scenario lifecycle
+### Current implementation cautions
 
-### 1. Opening
+The pipeline is the intended contract, but two Level 2/section-boundary details
+need special care in the current implementation. First, localized Level 2
+rematching after the newest representative changes can leave a preserved pair
+whose representative is selected again by the fresh greedy pass. A full Level
+2 rematch is required if global non-overlap and fresh-pass equivalence are
+mandatory. Second, a section closed during market-structure processing is
+finalized before that bar's pivot pass; because final Level 1 sections are
+sealed, its closing-bar pivot transition may not be included on the next bar.
+These are implementation defects recorded in `REVIEW_ISSUES.md`, not intended
+exceptions to the scenario snapshot or pending-scenario-preservation rules.
 
-For every final line that has never previously opened a scenario, the script checks the current low against the line's stored liquidity level with `f_lowHunted`.
-
-If swept, it creates a pending scenario (`BL?`) and records that candle's low as `redSequenceLow`. The sweep candle may be red, green, or doji:
-
-- A red sweep candle begins an active red sequence.
-- A green or doji sweep candle records the same initial low but does not start a red sequence.
-
-Several final lines swept by one candle each create their own scenario, even if their levels are identical. They remain independent because their source keys differ.
-
-### 2. Initial red sequence
-
-Only the uninterrupted red run that begins with the sweep candle is accumulated.
-
-- Every consecutive later red candle updates `redSequenceLow` to the lower of its low and the stored low. It does not fail the scenario merely because it makes a lower low; it is part of the permitted initial red run.
-- The first green candle or doji ends the run permanently.
-- A later red candle does **not** begin a second accumulation run. Once the first run ends, every later candle uses the normal failure test.
-
-### 3. Failure test
-
-After the red sequence is complete, any applicable candle that sweeps below the stored `redSequenceLow` fails the scenario (`BL×`). The comparison again follows `Touch counts as hunt`.
-
-`Include first green candle in scenario failure check` controls one boundary condition:
-
-- Default `false`: the first green candle ends the red run but is not tested for failure. Normal failure checks begin on the following bar.
-- `true`: the first green candle ends the run and is immediately tested against the completed red-sequence low.
-
-A doji always ends the run and receives the normal failure test immediately; it is not subject to the first-green exemption.
-
-### 4. Confirmation
-
-If the scenario did not fail on that bar, the script dynamically selects the newest eligible pre-bar bearish pivot above the source liquidity level. If the current high sweeps its selected high, the scenario confirms (`BL✓`). Any candle color may confirm.
-
-The target is not frozen at scenario creation. On every later pending-scenario bar it can change as a newer eligible bearish pivot appears or as an existing pending pivot's running-high candle changes. If no eligible target exists, the scenario remains pending without an expiry.
-
-## Same-candle and boundary cases
-
-### Low failure and high confirmation on the same candle
-
-Failure is evaluated before target confirmation. A candle that sweeps both the applicable failure low and a bearish-pivot target high always produces `BL×`, never `BL✓`.
-
-The first green candle has one deliberate exception: when `Include first green candle in scenario failure check` is disabled, its low is not failure-tested. It may therefore confirm by hunting the target high even if its low is below the recorded red-sequence low. Enable the setting to make that candle fail instead; failure then takes precedence.
-
-### Dojis
-
-A doji is `close == open`.
-
-- It never extends the red sequence.
-- When it is the first non-red candle after an active red run, it ends the run and is immediately eligible for normal failure testing.
-- A doji sweep candle opens a scenario with no active red sequence; on following bars the normal failure rule applies.
-- A doji may confirm if it does not fail and its high hunts the selected bearish target.
-
-### Same-bar finalization and scenario opening
-
-A candle may sweep the required high that promotes a forming liquidity line to final and also sweep its stored low. The implementation finalizes lines before opening scenarios, so that line opens a pending scenario on the same closed bar. It cannot confirm on that bar because scenarios are updated only when `bar_index > sweepBar`.
-
-### Same-bar bearish pivot events
-
-Scenarios are evaluated before bearish-pivot mutation.
-
-- A newly created or newly confirmed bearish pivot on the current candle cannot be that candle's confirmation target.
-- A previously alive bearish target can be selected and hunted for scenario confirmation; its ordinary lifecycle then marks it dead on that same candle.
-- A pending target contributes its **pre-bar** running high. A current-bar higher wick cannot raise the target used for that bar's scenario confirmation.
-- Pending targets are never force-confirmed, invalidated, or destroyed merely because a scenario uses them.
-
-### Bearish pivot internal same-candle hunt rules
-
-The mirrored bearish detector preserves its own candidate rules. In its normal phase, a candle that hunts both a pending candidate's low-confirmation level and high-invalidation level obeys the shared `If high and low are hunted on same candle` input:
-
-- `Low wins`: confirm the bearish pivot.
-- `High wins`: invalidate the bearish candidate.
-
-This pivot-candidate rule is separate from scenario arbitration. Scenario failure always wins over scenario confirmation regardless of that input.
-
-### Touch versus penetration
-
-With `Touch counts as hunt = false`, equal prices do not sweep a low, line-confirmation high, or bearish target high. With it enabled, equality is sufficient everywhere these shared hunt helpers are used. The requirement that a bearish target be **above** the source liquidity level remains strict even when touch counting is enabled.
-
-### Multiple scenarios and persistent lines
-
-- A candle can open several scenarios by sweeping several final lines.
-- Each scenario tracks its own low, target, state, and label.
-- A final line is append-only. Scenario failure neither deletes nor invalidates its source line.
-- A confirmed or failed scenario never reopens, even if price revisits the source level.
-
-## Chart output and limits
-
-The **Bullish scenarios** input group provides:
-
-- `Show bullish scenarios` (default enabled);
-- `Include first green candle in scenario failure check` (default disabled);
-- independent colors for pending, confirmed, and failed labels.
-
-Each scenario owns at most one compact label. Its text and color are updated in place from `BL?` to `BL✓` or `BL×`; state changes do not add transition labels. Disabling visibility suppresses new labels but does not disable the underlying scenario calculation or Data Window counts.
-
-With Debug enabled, each script reports pending, confirmed, and failed scenario counts in the Data Window. As with all existing Pine drawings, the indicator declaration has a finite `max_labels_count` of 500; exceptionally dense histories can exhaust TradingView's label budget.
-
-## Non-goals and interpretation limits
-
-This feature does not use BoS, CHoCH, or iCHoCH lines as confirmation thresholds, does not infer intrabar ordering from OHLC data, does not create a timeout for unresolved scenarios, and does not constitute a trading recommendation. A completed-bar high and low can both be observed, but their intrabar order is unknowable to this implementation; the explicit failure-first rule resolves that ambiguity deterministically.
+Each confirmed source line has an increasing numeric ID displayed at the midpoint of its diagonal pivot-low-to-pivot-low line. Level 1 and Level 2 IDs are independent and use `L1 #id` and `L2 #id`; each level has its own line colors and label color. Scenario labels carry the level and source ID: `BL1? #id`/`BL2? #id` while pending, with the matching `✓` or `×` form when resolved. Pending labels appear at the liquidity sweep; resolved labels move to the unique confirmation or rejection candle, with labels on a shared candle stacked downward. The **Bullish scenarios** inputs control label visibility and colors. Debug output reports pending, confirmed, and rejected counts.
