@@ -109,6 +109,38 @@ class BitunixClientTests(unittest.TestCase):
         self.assertEqual(first_body["slStopType"], "MARK_PRICE")
         self.assertEqual(retry_body["slStopType"], "MARK")
 
+    def test_order_rejection_logs_primary_and_legacy_payloads(self) -> None:
+        logger = logging.getLogger("tests.bitunix_client.order_rejection")
+        client = BitunixClient(ExchangeConfig(api_key="key", api_secret="secret"), logger)
+        client._request = Mock(  # noqa: SLF001
+            side_effect=ValueError("Bitunix error code 10002: Parameter error")
+        )
+
+        with self.assertLogs(logger, level="ERROR") as logs:
+            with self.assertRaisesRegex(ValueError, "error code 10002"):
+                client.place_order(
+                    symbol="ETHUSDT",
+                    side="BUY",
+                    qty=1.234,
+                    order_type="LIMIT",
+                    price=100.12,
+                    effect="GTC",
+                    sl_price=97.0,
+                    sl_stop_type="MARK_PRICE",
+                    sl_order_type="MARKET",
+                    client_id="emaavwap-test-id",
+                )
+
+        self.assertEqual(client._request.call_count, 2)  # noqa: SLF001
+        output = "\n".join(logs.output)
+        self.assertIn("attempt=primary", output)
+        self.assertIn("attempt=legacy_mark", output)
+        self.assertIn('"qty":"1.234"', output)
+        self.assertIn('"price":"100.12"', output)
+        self.assertIn('"slPrice":"97.0"', output)
+        self.assertIn('"slStopType":"MARK_PRICE"', output)
+        self.assertIn('"slStopType":"MARK"', output)
+
     def test_order_detail_treats_bitunix_order_not_found_as_absent(self) -> None:
         logger = logging.getLogger("tests.bitunix_client.order_not_found")
         client = BitunixClient(ExchangeConfig(api_key="key", api_secret="secret"), logger)
