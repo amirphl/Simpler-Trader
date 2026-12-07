@@ -4,6 +4,16 @@
 
 The script runs only on confirmed bars. It keeps only live candidates in memory, so terminal pivots do not increase processing cost as chart history grows.
 
+## Bearish mirror
+
+[`Bearish_Pivot_Detection.pine`](Bearish_Pivot_Detection.pine) is the exact
+directional mirror of this standalone detector. It creates a candidate from a
+green run followed by a red trigger, tracks a moving maximum high, confirms
+when the required low is hunted, and later marks the confirmed pivot dead when
+its high is hunted. Its markers are a red downward triangle while alive and a
+lime `×` when hunted. The inputs, closed-bar timing, hunt-equality setting,
+and 500-marker retention policy are otherwise the same.
+
 ## What appears on the chart
 
 - A green upward triangle (`▲`) marks a confirmed, still-alive bullish pivot.
@@ -76,10 +86,11 @@ A pending candidate confirms when its high condition wins. The script then:
 
 Once a candidate is in `NORMAL`, hunting its original `minLow` invalidates it. It is removed without drawing a marker.
 
-When one candle hunts both the confirmation high and invalidation low, `If high and low are hunted on same candle` resolves the conflict:
-
-- `High wins`: confirms the candidate.
-- `Low wins`: invalidates the candidate.
+When one candle hunts both the confirmation high and invalidation low, the
+outcome is fixed by candle colour: a green candle invalidates the bullish
+candidate (low-first), while a red candle confirms it (high-first). A doji is
+conservatively invalidated. The bearish mirror applies the opposite outcome:
+green confirms; red and doji invalidate.
 
 ### 4. Hunting an alive pivot
 
@@ -132,7 +143,6 @@ This marker limit affects only visualization, not pivot detection.
 | Input | Effect |
 | --- | --- |
 | `Touch counts as hunt` | Determines whether equality counts as a high or low hunt. |
-| `If high and low are hunted on same candle` | Resolves a pending candidate's simultaneous confirmation/invalidation result in `NORMAL`. |
 | `Alive pivot color` | Color of a confirmed-pivot triangle. |
 | `Dead pivot color` | Color of the `×` after an alive pivot is hunted. |
 | `Icon offset ticks` | Vertical distance between the pivot low and its marker. |

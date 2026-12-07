@@ -7,6 +7,10 @@
 
 The two components share the same chart and run on confirmed bars, but the pivot component does not change BoS/CHoCH decisions. It is an additional view of bullish pivot state alongside structural context.
 
+`Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine` uses the same bidirectional
+BoS/CHoCH/iCHoCH engine. Its embedded pivot subsystem is the bearish mirror:
+it detects pivot highs instead of pivot lows.
+
 ## Chart output
 
 | Visual | Meaning |
@@ -20,7 +24,9 @@ The two components share the same chart and run on confirmed bars, but the pivot
 ## Common definitions
 
 - A **green** candle has `close > open`; a **red** candle has `close < open`; a doji has equal open and close.
-- A **hunt** is a comparison that reaches/breaks a level. For structure it uses the selected wick or close; for pivots it uses `Touch counts as hunt` to determine whether equality counts.
+- A **structure hunt** uses wicks: high at/above an up-structure level or low
+  at/below a down-structure level. Pivot hunts use `Touch counts as hunt` to
+  determine whether equality counts.
 - A direction is either `DIR_UP` or `DIR_DOWN`. Structure rules are symmetric across the two directions.
 
 ## Initial direction
@@ -52,7 +58,7 @@ In `WAIT_PULLBACK`, an opposite-color candle begins a pullback.
 - In an up direction, the potential BoS level is the **highest high** from the current anchor through the pullback scan range.
 - In a down direction, it is the **lowest low** over that range.
 
-`Include first pullback candle in BOS level scan` determines whether the trigger pullback candle participates. If excluding it would leave no eligible bar after a structural boundary, that pullback candle is used as the seed to avoid accidentally scanning the preceding boundary candle.
+`Include first pullback candle in BOS level scan` determines whether the trigger pullback candle participates. If excluding it leaves no candle after the retained structural anchor, that anchor is the seed. The anchor candle therefore remains eligible for the next BoS scan, including after a confirmation or reversal.
 
 The detector stores this as a potential BoS immediately. If later opposite-color candles establish a better level, the level and its origin candle move: higher high in an up direction, lower low in a down direction.
 
@@ -62,13 +68,8 @@ When a direction-resumption candle appears, the state changes to `AWAIT_HUNT`. A
 
 | Direction | BoS level | Hunt test |
 | --- | --- | --- |
-| Up | Highest high | High/wick or close is at or above the level. |
-| Down | Lowest low | Low/wick or close is at or below the level. |
-
-The hunt source is selected by `Hunt mode`:
-
-- `wick` uses the candle high for up structure and low for down structure.
-- `close` uses the close for both directions.
+| Up | Highest high | High/wick is at or above the level. |
+| Down | Lowest low | Low/wick is at or below the level. |
 
 Before confirmation, the script calculates the initial CHoCH as the counter-trend extreme from the BoS level-origin candle through the candle **before** the BoS hunt candle:
 
@@ -79,16 +80,16 @@ The hunt candle is deliberately excluded from the initial CHoCH range. `Minimum 
 
 ### Active BoS CHoCH cascade and reversals
 
-Every confirmed BoS creates an active CHoCH track. On an opposite-direction candle, the script checks the active tracks:
+Confirming a newer BoS retires the prior active BoS CHoCH track and creates the replacement track. On an opposite-direction candle, the script checks that single current confirmed track:
 
-- In up structure, a CHoCH is hunted if the selected low/close is at or below the track level.
-- In down structure, it is hunted if the selected high/close is at or above the track level.
+- In up structure, a CHoCH is hunted if the low wick is at or below the track level.
+- In down structure, it is hunted if the high wick is at or above the track level.
 
-For a hunted track, its live level is updated to the current counter-trend wick/close. If the **newest** active BoS track is hunted, the detector reverses structure, clears the active BoS list, and creates an iCHoCH for the new direction. Per-BoS cascade markers are intentionally not drawn, avoiding a duplicate marker beside the terminal iCHoCH.
+For a hunted track, its live level is updated to the current counter-trend wick. If that active BoS track is hunted, the detector reverses structure, retires the track, and creates an iCHoCH for the new direction. Per-BoS cascade markers are intentionally not drawn, avoiding a duplicate marker beside the terminal iCHoCH.
 
 ## Independent CHoCH (iCHoCH) lifecycle
 
-An iCHoCH is created whenever the newest active BoS CHoCH triggers a reversal, or when an existing iCHoCH is itself hunted by an opposite-direction move.
+An iCHoCH is created whenever the active BoS CHoCH triggers a reversal, or when an existing iCHoCH is itself hunted by an opposite-direction move.
 
 Its structural level is the counter-trend extreme within the preceding valid range, excluding the hunt candle that caused the reversal:
 
@@ -125,7 +126,10 @@ On later confirmed bars, a pending candidate moves to a strictly lower running l
 | `GREEN_RUN` | Further green candles can confirm on a high hunt; a red candle enters `NORMAL`; a doji changes nothing. |
 | `NORMAL` | Every candle checks confirmation high and invalidation low regardless of color. |
 
-In `NORMAL`, a high hunt confirms and a low hunt invalidates. If both occur on one candle, `If high and low are hunted on same candle` decides whether the high or low result wins.
+In `NORMAL`, a high hunt confirms and a low hunt invalidates. If both occur on
+one candle, the bullish-pivot detector uses candle colour: green invalidates,
+red confirms, and a doji invalidates conservatively. The bearish companion
+uses the mirror rule: green confirms; red and doji invalidate.
 
 ### Confirmed and hunted pivots
 
@@ -148,9 +152,9 @@ Therefore, a candidate created on the current bar is not processed as an existin
 
 | Group | Inputs | Effect |
 | --- | --- | --- |
-| Structure | Initial direction window, hunt mode, minimum swing, pullback scan inclusion | Controls direction inference and BoS/CHoCH state transitions. |
+| Structure | Initial direction window, minimum swing, pullback scan inclusion | Controls direction inference and BoS/CHoCH state transitions. |
 | Structure visuals | BoS/CHoCH colors, marker size/offset/width | Controls line and marker appearance. |
-| Pivot detection | Hunt equality, same-candle winner, alive/dead colors, pivot marker offset/size | Controls bullish-pivot confirmation, invalidation, hunting, and symbols. |
+| Pivot detection | Hunt equality, alive/dead colors, pivot marker offset/size | Controls bullish-pivot confirmation, invalidation, hunting, and symbols. |
 | Debug | `Show debug values in Data Window` | Enables diagnostics for structure and pivot state. |
 
 ## Debug values

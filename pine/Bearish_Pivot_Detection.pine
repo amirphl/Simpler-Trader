@@ -6,10 +6,11 @@ indicator("Bearish Pivot Detector", overlay = true, max_labels_count = 500)
 //=============================================================================
 
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt")
-sameCandleRule = input.string("Low wins", "If high and low are hunted on same candle", options = ["Low wins", "High wins"])
 aliveColor = input.color(color.red, "Alive pivot color")
 deadColor = input.color(color.lime, "Dead pivot color")
-offsetTicks = input.int(10, "Icon offset ticks", minval = 0)
+// This script occupies the innermost bearish-marker lane. The combined
+// structure detector uses a wider default lane.
+offsetTicks = input.int(12, "Icon offset ticks", minval = 0, tooltip = "Vertical marker lane. Use a different value when this script is overlaid with another bearish-pivot script.")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"])
 showDebug = input.bool(false, "Debug")
 
@@ -176,7 +177,9 @@ if barstate.isconfirmed
                     bool lo = f_lowHunted(low, p.minLow)
                     bool hi = f_highHunted(high, p.maxHigh)
                     if hi and lo
-                        if sameCandleRule == "Low wins"
+                        // Mirror the bullish detector: a green candle is
+                        // low-first, while red and doji are high-first.
+                        if green
                             confirm := true
                         else
                             invalidate := true

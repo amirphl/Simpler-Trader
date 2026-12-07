@@ -1,0 +1,269 @@
+//@version=6
+indicator("BoS / CHoCH Detector", overlay = true, max_lines_count = 500)
+
+// Standalone bidirectional structure engine. It deliberately contains no
+// bullish/bearish pivot, liquidity, or scenario subsystem.
+directionWindow = input.int(3, "Initial direction window", minval = 1, group = "Structure")
+minSwingPct = input.float(0.0, "Minimum swing percent", minval = 0.0, step = 0.01, tooltip = "Uses the absolute midpoint of the BoS and CHoCH levels. Missing levels and a zero midpoint are rejected.", group = "Structure")
+includePullback = input.bool(true, "Include first pullback candle in BoS level scan", group = "Structure")
+markerLength = input.int(1, "CHoCH marker length (bars)", minval = 1, maxval = 10, group = "Visuals")
+markerOffset = input.int(6, "Marker vertical offset (ticks)", minval = 0, group = "Visuals")
+bosWidth = input.int(4, "BoS line width", minval = 1, maxval = 5, group = "Visuals")
+chochWidth = input.int(2, "CHoCH line width", minval = 1, maxval = 5, group = "Visuals")
+bullBosColor = input.color(color.lime, "Bullish BoS color", group = "Visuals")
+bearBosColor = input.color(color.red, "Bearish BoS color", group = "Visuals")
+bearChochColor = input.color(color.yellow, "Bearish CHoCH color", group = "Visuals")
+bullChochColor = input.color(color.blue, "Bullish CHoCH color", group = "Visuals")
+independentColor = input.color(color.purple, "Independent CHoCH color", group = "Visuals")
+showDebug = input.bool(false, "Show debug values in Data Window", group = "Debug")
+
+int UP = 1
+int DOWN = -1
+int WAIT_PULLBACK = 0
+int FORMING = 1
+int AWAIT_HUNT = 2
+
+type Bos
+    int direction
+    int startIndex
+    int levelIndex
+    float level
+
+type ChochTrack
+    float level
+    bool active
+
+var bool initialized = false
+var int direction = na
+var int directionSince = na
+var int anchorIndex = na
+var int phase = WAIT_PULLBACK
+var int formingStart = na
+var int formingLevelIndex = na
+var float formingLevel = na
+var int formingComplete = na
+var array<Bos> bosRecords = array.new<Bos>()
+var array<ChochTrack> chochTracks = array.new<ChochTrack>()
+var int activeBosId = na
+var bool hasIndependent = false
+var float independentLevel = na
+var int independentIndex = na
+var line independentDrawing = na
+var int independentStart = na
+var float debugBos = na
+var float debugChoch = na
+
+f_highAt(int index) =>
+    int offset = bar_index - index
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? high[offset] : na
+
+f_lowAt(int index) =>
+    int offset = bar_index - index
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? low[offset] : na
+
+f_sideAt(int index) =>
+    int offset = bar_index - index
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? close[offset] > open[offset] ? 1 : close[offset] < open[offset] ? -1 : 0 : 0
+
+f_opposite(int dir, bool bull, bool bear) => dir == UP ? bear : bull
+f_resume(int dir, bool bull, bool bear) => dir == UP ? bull : bear
+f_extreme(int dir, int index) => dir == UP ? f_highAt(index) : f_lowAt(index)
+f_bosHunted(int dir, float level) => dir == UP ? high >= level : low <= level
+f_chochHunted(int dir, float level) => dir == UP ? low <= level : high >= level
+f_newChochLevel(int dir) => dir == UP ? low : high
+
+f_counterTrendExtreme(int dir, int first, int last) =>
+    float level = na
+    int levelIndex = na
+    if first <= last
+        level := dir == UP ? f_lowAt(first) : f_highAt(first)
+        levelIndex := not na(level) ? first : na
+        if last > first
+            for index = first + 1 to last
+                float candidate = dir == UP ? f_lowAt(index) : f_highAt(index)
+                if not na(candidate) and (na(level) or (dir == UP ? candidate < level : candidate > level))
+                    level := candidate
+                    levelIndex := index
+    [level, levelIndex]
+
+f_initialChoch(int dir, int origin, int hunt) => f_counterTrendExtreme(dir, origin, hunt - 1)
+
+f_marker(int index, color clr, bool above) =>
+    int offset = bar_index - index
+    if offset >= 0 and offset <= bar_index and offset <= 5000
+        float y = above ? high[offset] + syminfo.mintick * markerOffset : low[offset] - syminfo.mintick * markerOffset
+        line.new(index, y, index + markerLength, y, xloc = xloc.bar_index, color = clr, width = chochWidth)
+
+f_bosLine(int origin, int hunt, float level, color clr) =>
+    line.new(origin, level, hunt, level, xloc = xloc.bar_index, color = clr, width = bosWidth)
+
+f_closeIndependent(line drawing, int start, int endIndex) =>
+    if not na(drawing)
+        if endIndex >= start
+            line.set_x2(drawing, endIndex)
+        else
+            line.delete(drawing)
+    [line(na), int(na)]
+
+f_openIndependent(line priorDrawing, int priorStart, int index, int dir) =>
+    f_closeIndependent(priorDrawing, priorStart, index - 1)
+    int offset = bar_index - index
+    if offset >= 0 and offset <= bar_index and offset <= 5000
+        float y = dir == DOWN ? high[offset] + syminfo.mintick * markerOffset : low[offset] - syminfo.mintick * markerOffset
+        [line.new(index, y, bar_index, y, xloc = xloc.bar_index, color = independentColor, style = line.style_dotted, width = chochWidth), index]
+    else
+        [line(na), int(na)]
+
+f_deactivateTrack(int bosId) =>
+    if not na(bosId) and bosId < array.size(chochTracks)
+        ChochTrack track = array.get(chochTracks, bosId)
+        track.active := false
+        array.set(chochTracks, bosId, track)
+    na
+
+f_bosConfirmation(int dir, int origin, float level) =>
+    [chochLevel, chochIndex] = f_initialChoch(dir, origin, bar_index)
+    bool passes = not na(chochLevel)
+    if passes and minSwingPct > 0.0
+        float midpoint = math.abs((level + chochLevel) / 2.0)
+        passes := midpoint > 0.0 and math.abs(level - chochLevel) / midpoint * 100.0 >= minSwingPct
+    [passes, chochLevel, chochIndex]
+
+if not initialized and bar_index >= directionWindow - 1
+    int score = 0
+    for index = bar_index - directionWindow + 1 to bar_index
+        score += f_sideAt(index)
+    direction := score > 0 ? UP : score < 0 ? DOWN : UP
+    if score == 0
+        for index = bar_index - directionWindow + 1 to bar_index
+            int side = f_sideAt(index)
+            if side != 0
+                direction := side
+                break
+    directionSince := bar_index - directionWindow + 1
+    anchorIndex := directionSince
+    initialized := true
+
+if barstate.isconfirmed and initialized and bar_index >= directionSince
+    bool bull = close > open
+    bool bear = close < open
+    bool reversedNow = false
+
+    if f_opposite(direction, bull, bear) and not na(activeBosId)
+        ChochTrack track = array.get(chochTracks, activeBosId)
+        if track.active and f_chochHunted(direction, track.level)
+            int newDirection = direction == UP ? DOWN : UP
+            Bos activeBos = array.get(bosRecords, activeBosId)
+            [newLevel, newIndex] = f_counterTrendExtreme(newDirection, activeBos.startIndex, bar_index - 1)
+            if not na(newIndex)
+                independentLevel := newLevel
+                independentIndex := newIndex
+                hasIndependent := true
+                [newDrawing, newStart] = f_openIndependent(independentDrawing, independentStart, newIndex, newDirection)
+                independentDrawing := newDrawing
+                independentStart := newStart
+                direction := newDirection
+                directionSince := bar_index
+                activeBosId := f_deactivateTrack(activeBosId)
+                phase := WAIT_PULLBACK
+                formingStart := na
+                formingLevel := na
+                formingLevelIndex := na
+                formingComplete := na
+                anchorIndex := bar_index
+                reversedNow := true
+
+    if not reversedNow and hasIndependent and f_opposite(direction, bull, bear) and f_chochHunted(direction, independentLevel)
+        int newDirection = direction == UP ? DOWN : UP
+        [newLevel, newIndex] = f_counterTrendExtreme(newDirection, independentIndex, bar_index - 1)
+        if not na(newIndex)
+            independentLevel := newLevel
+            independentIndex := newIndex
+            [newDrawing, newStart] = f_openIndependent(independentDrawing, independentStart, newIndex, newDirection)
+            independentDrawing := newDrawing
+            independentStart := newStart
+            direction := newDirection
+            directionSince := bar_index
+            phase := WAIT_PULLBACK
+            formingStart := na
+            formingLevel := na
+            formingLevelIndex := na
+            formingComplete := na
+            anchorIndex := bar_index
+            reversedNow := true
+
+    if not reversedNow
+        if phase == WAIT_PULLBACK and f_opposite(direction, bull, bear)
+            int startScan = anchorIndex
+            int endScan = includePullback ? bar_index : bar_index - 1
+            if endScan < startScan
+                endScan := startScan
+            float level = f_extreme(direction, startScan)
+            int levelIndex = startScan
+            if endScan > startScan
+                for index = startScan + 1 to endScan
+                    float candidate = f_extreme(direction, index)
+                    if (direction == UP ? candidate > level : candidate < level)
+                        level := candidate
+                        levelIndex := index
+            formingStart := bar_index
+            formingLevel := level
+            formingLevelIndex := levelIndex
+            phase := FORMING
+            [closedDrawing, closedStart] = f_closeIndependent(independentDrawing, independentStart, levelIndex - 1)
+            independentDrawing := closedDrawing
+            independentStart := closedStart
+        else if phase == FORMING
+            if f_resume(direction, bull, bear)
+                formingComplete := bar_index
+                phase := AWAIT_HUNT
+                if f_bosHunted(direction, formingLevel)
+                    [passes, chochLevel, chochIndex] = f_bosConfirmation(direction, formingLevelIndex, formingLevel)
+                    if passes
+                        activeBosId := f_deactivateTrack(activeBosId)
+                        activeBosId := array.size(bosRecords)
+                        array.push(bosRecords, Bos.new(direction, formingStart, formingLevelIndex, formingLevel))
+                        array.push(chochTracks, ChochTrack.new(chochLevel, true))
+                        f_bosLine(formingLevelIndex, bar_index, formingLevel, direction == UP ? bullBosColor : bearBosColor)
+                        f_marker(chochIndex, direction == DOWN ? bullChochColor : bearChochColor, direction == DOWN)
+                        debugBos := formingLevel
+                        debugChoch := chochLevel
+                        hasIndependent := false
+                    phase := WAIT_PULLBACK
+                    formingStart := na
+                    formingLevel := na
+                    formingLevelIndex := na
+                    formingComplete := na
+                    anchorIndex := bar_index
+            else if f_opposite(direction, bull, bear)
+                float candidate = direction == UP ? high : low
+                if (direction == UP ? candidate > formingLevel : candidate < formingLevel)
+                    formingLevel := candidate
+                    formingLevelIndex := bar_index
+        else if phase == AWAIT_HUNT and f_bosHunted(direction, formingLevel)
+            [passes, chochLevel, chochIndex] = f_bosConfirmation(direction, formingLevelIndex, formingLevel)
+            if passes
+                activeBosId := f_deactivateTrack(activeBosId)
+                activeBosId := array.size(bosRecords)
+                array.push(bosRecords, Bos.new(direction, formingStart, formingLevelIndex, formingLevel))
+                array.push(chochTracks, ChochTrack.new(chochLevel, true))
+                f_bosLine(formingLevelIndex, bar_index, formingLevel, direction == UP ? bullBosColor : bearBosColor)
+                f_marker(chochIndex, direction == DOWN ? bullChochColor : bearChochColor, direction == DOWN)
+                debugBos := formingLevel
+                debugChoch := chochLevel
+                hasIndependent := false
+            phase := WAIT_PULLBACK
+            formingStart := na
+            formingLevel := na
+            formingLevelIndex := na
+            formingComplete := na
+            anchorIndex := bar_index
+
+if barstate.isconfirmed and not na(independentDrawing)
+    line.set_x2(independentDrawing, bar_index)
+
+plot(showDebug ? direction : na, "Direction (1 up / -1 down)", display = display.data_window)
+plot(showDebug ? phase : na, "Structure phase", display = display.data_window)
+plot(showDebug ? debugBos : na, "Last BoS level", display = display.data_window)
+plot(showDebug ? debugChoch : na, "Last CHoCH level", display = display.data_window)
+plot(showDebug ? array.size(bosRecords) : na, "Confirmed BoS count", display = display.data_window)

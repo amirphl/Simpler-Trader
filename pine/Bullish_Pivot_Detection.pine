@@ -6,10 +6,11 @@ indicator("Bullish Pivot Detector", overlay = true, max_labels_count = 500)
 //=============================================================================
 
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt")
-sameCandleRule = input.string("Low wins", "If high and low are hunted on same candle", options = ["Low wins", "High wins"])
 aliveColor = input.color(color.lime, "Alive pivot color")
 deadColor = input.color(color.red, "Dead pivot color")
-offsetTicks = input.int(10, "Icon offset ticks", minval = 0)
+// This script occupies the innermost bullish-marker lane. The combined
+// structure and liquidity scripts use progressively wider default lanes.
+offsetTicks = input.int(12, "Icon offset ticks", minval = 0, tooltip = "Vertical marker lane. Use a different value when this script is overlaid with another bullish-pivot script.")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"])
 showDebug = input.bool(false, "Debug")
 
@@ -176,7 +177,9 @@ if barstate.isconfirmed
                     bool hi = f_highHunted(high, p.maxHigh)
                     bool lo = f_lowHunted(low, p.minLow)
                     if hi and lo
-                        if sameCandleRule == "High wins"
+                        // A green candle is treated as low-first; a red candle
+                        // as high-first. A doji is conservatively invalidated.
+                        if red
                             confirm := true
                         else
                             invalidate := true
