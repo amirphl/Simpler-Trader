@@ -689,8 +689,10 @@ class EmaAvwapSignalMixin(EmaAvwapMixinTyping):
                 avwap.lower1 if setup.direction == "long" else avwap.upper1
             ),
             rigid_stop_at_entry=rigid_stop_level,
-            trailing_activation_at_entry=self._trailing_activation_level(
-                setup.direction, avwap
+            trailing_activation_at_entry=(
+                self._target_trailing_activation_level(setup.direction, target_level)
+                if self._target_trailing_is_enabled()
+                else self._trailing_activation_level(setup.direction, avwap)
             ),
             quantity=qty,
             position_notional_budget=position_notional_budget,
@@ -819,7 +821,6 @@ class EmaAvwapSignalMixin(EmaAvwapMixinTyping):
             candidate.position_notional_budget,
             candidate.entry_trigger_mode,
         )
-        self._notify_entry_signal(candidate)
         self._activate_due_entries(now)
         return True
 
@@ -880,6 +881,7 @@ class EmaAvwapSignalMixin(EmaAvwapMixinTyping):
                     pending.order_key,
                     exc,
                 )
+                self._notify_entry_order_rejected(pending, error=exc)
                 self._remove_pending_entry(pending)
                 self._save_state()
                 continue
@@ -947,6 +949,9 @@ class EmaAvwapSignalMixin(EmaAvwapMixinTyping):
                 pending.quantity,
                 f"{pending.stop_for_risk:.8f}" if pending.stop_for_risk > 0 else "disabled",
             )
+            meta = self._pending_meta_by_key.get(pending.order_key)
+            if meta is not None:
+                self._notify_entry_order_accepted(meta.candidate, order_id=order.order_id)
 
     def _place_limit_entry(self, pending: PendingEntryRecord) -> Optional[OrderResult]:
         self._ensure_pending_limit_is_marketable(pending)

@@ -69,6 +69,13 @@ class _PositionState:
     decision_price: float | None = None
     ema_value_at_entry: float | None = None
     entry_path_remaining: Tuple[float, ...] = ()
+    # A positive activation threshold changes a target touch into a two-stage
+    # exit: the target first arms a fixed protective stop, then a move beyond
+    # the target activates the normal ratcheting trail.
+    target_trailing_armed: bool = False
+    target_trailing_target_level: float | None = None
+    target_trailing_hard_stop: float | None = None
+    target_trailing_activation_level: float | None = None
     trailing_active: bool = False
     trailing_stop: float | None = None
     extreme_price: float | None = None

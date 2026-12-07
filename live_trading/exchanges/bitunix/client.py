@@ -1781,6 +1781,17 @@ class BitunixClient:
                 "POST", "/api/v1/futures/trade/place_order", body=body, auth=True
             )
         except ValueError as exc:
+            # Bitunix's 10002 response does not identify the rejected field.
+            # Keep the complete *sanitized* order payload beside the response so
+            # production logs can be used to distinguish a quantity/precision,
+            # price, TP/SL, or position-mode problem.  The payload deliberately
+            # contains no credentials or request-signature material.
+            self._log.error(
+                "Bitunix: order submission rejected attempt=primary "
+                "endpoint=/api/v1/futures/trade/place_order error=%s payload=%s",
+                exc,
+                json.dumps(body, separators=(",", ":")),
+            )
             # Bitunix documents MARK_PRICE but its own order examples and some
             # production deployments expect MARK instead.  A 10002 response is
             # a deterministic rejection, so this one alternate serialization
@@ -1800,12 +1811,21 @@ class BitunixClient:
                 "Bitunix: order rejected with MARK_PRICE trigger; retrying once "
                 "with legacy MARK trigger"
             )
-            data = self._request(
-                "POST",
-                "/api/v1/futures/trade/place_order",
-                body=legacy_body,
-                auth=True,
-            )
+            try:
+                data = self._request(
+                    "POST",
+                    "/api/v1/futures/trade/place_order",
+                    body=legacy_body,
+                    auth=True,
+                )
+            except ValueError as legacy_exc:
+                self._log.error(
+                    "Bitunix: order submission rejected attempt=legacy_mark "
+                    "endpoint=/api/v1/futures/trade/place_order error=%s payload=%s",
+                    legacy_exc,
+                    json.dumps(legacy_body, separators=(",", ":")),
+                )
+                raise
         if data.get("code", 0) != 0:
             self._log.warning(
                 "Bitunix order rejected code=%s msg=%s",

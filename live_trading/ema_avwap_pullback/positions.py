@@ -13,6 +13,7 @@ from .constants import POSITION_MISS_THRESHOLD
 from ._mixin_typing import EmaAvwapMixinTyping
 from .config import ExitMode
 from .state import (
+    _AvwapSnapshot,
     _EntryCandidate,
     _ExitDecision,
     _PositionRuntime,
@@ -546,7 +547,7 @@ class EmaAvwapPositionMixin(EmaAvwapMixinTyping):
             if runtime.rigid_stop_level is not None
             else "disabled",
         )
-        if runtime.exit_mode is not ExitMode.CLOSE:
+        if runtime.exit_mode is not ExitMode.CLOSE or self._target_trailing_is_enabled():
             return
 
         target_band = runtime.exit_band.number
@@ -582,38 +583,36 @@ class EmaAvwapPositionMixin(EmaAvwapMixinTyping):
         self._close_position(record, now, reason)
 
     def _manage_live_position_exits(self, now: datetime) -> None:
+        target_trailing_enabled = self._target_trailing_is_enabled()
         for symbol, record in list(self._state.active_positions.items()):
             if record.strategy != "ema_avwap_pullback":
                 continue
             runtime = self._position_runtime_by_symbol.get(symbol)
             if runtime is None:
                 continue
-            if runtime.exit_mode is ExitMode.CLOSE:
-                # CLOSE governs only the AVWAP profit target. Protective stops
-                # remain live; check the confirmed rigid stop without building
-                # an on-the-fly AVWAP snapshot.
+            if (
+                runtime.exit_mode is ExitMode.CLOSE and target_trailing_enabled
+            ):
+                # Existing protection must not depend on forming-candle data.
                 price = self._safe_fetch_price(symbol)
-                if (
-                    price is not None
-                    and price > 0
-                    and runtime.rigid_stop_level is not None
-                    and self._is_stop_breached_by_price(
-                        direction=runtime.direction,
-                        price=price,
-                        stop_price=runtime.rigid_stop_level,
-                    )
+                if price is None or price <= 0:
+                    continue
+                if self._close_breached_protective_stop(
+                    record, runtime, price, runtime.last_avwap, now
                 ):
-                    reason = "Rigid stop loss"
-                    if runtime.last_avwap is not None:
-                        self._notify_exit_signal(
-                            record,
-                            runtime=runtime,
-                            reason=reason,
-                            live_price=price,
-                            target_price=runtime.rigid_stop_level,
-                            avwap=runtime.last_avwap,
-                        )
-                    self._close_position(record, now, reason)
+                    continue
+            if runtime.exit_mode is ExitMode.CLOSE and not target_trailing_enabled:
+                # Without target trailing, CLOSE only needs live protective-stop
+                # checks and must not build a forming-candle AVWAP snapshot.
+                price = self._safe_fetch_price(symbol)
+                if price is not None and price > 0:
+                    self._close_breached_protective_stop(
+                        record,
+                        runtime,
+                        price,
+                        runtime.last_avwap,
+                        now,
+                    )
                 continue
             snapshot = self._last_snapshot_by_symbol.get(symbol)
             if snapshot is None:
@@ -661,8 +660,7 @@ class EmaAvwapPositionMixin(EmaAvwapMixinTyping):
                 if runtime.rigid_stop_level is not None
                 else "disabled",
             )
-            self._save_state()
-            if runtime.exit_mode is ExitMode.LIVE and self._target_is_touched(
+            if not target_trailing_enabled and self._target_is_touched(
                 direction=runtime.direction, price=price, target=target
             ):
                 reason = f"AVWAP band {target_band} target"
@@ -686,30 +684,135 @@ class EmaAvwapPositionMixin(EmaAvwapMixinTyping):
                 )
                 self._close_position(record, now, reason)
                 continue
-            if runtime.rigid_stop_level is not None and self._is_stop_breached_by_price(
+            if self._close_breached_protective_stop(
+                record, runtime, price, avwap, now
+            ):
+                continue
+            if target_trailing_enabled:
+                if (
+                    not runtime.target_trailing_armed
+                    and self._target_is_touched(
+                        direction=runtime.direction, price=price, target=target
+                    )
+                ):
+                    self._arm_target_trailing(runtime, target)
+                    self._sync_runtime_to_record(record, runtime)
+                    self._save_state()
+                    # A zero gap makes the hard stop inclusive at the target.
+                    if self._close_breached_protective_stop(
+                        record, runtime, price, avwap, now
+                    ):
+                        continue
+                if runtime.target_trailing_armed:
+                    self._sync_target_trailing_stop(record, runtime, now)
+                self._save_state()
+                continue
+            self._save_state()
+
+    def _arm_target_trailing(
+        self, runtime: _PositionRuntime, target_level: float
+    ) -> None:
+        runtime.target_trailing_armed = True
+        runtime.target_trailing_target_level = target_level
+        runtime.target_trailing_hard_stop = self._target_trailing_hard_stop(
+            runtime.direction, target_level
+        )
+        runtime.target_trailing_activation_level = (
+            self._target_trailing_activation_level(runtime.direction, target_level)
+        )
+        self._log.info(
+            "EmaAvwapPullback: armed %s target trailing target=%.8f "
+            "hard_stop=%.8f activation=%.8f",
+            runtime.direction,
+            target_level,
+            runtime.target_trailing_hard_stop,
+            runtime.target_trailing_activation_level,
+        )
+
+    def _close_breached_protective_stop(
+        self,
+        record: PositionRecord,
+        runtime: _PositionRuntime,
+        price: float,
+        avwap: _AvwapSnapshot | None,
+        now: datetime,
+    ) -> bool:
+        candidates: list[tuple[str, float]] = []
+        if runtime.rigid_stop_level is not None and self._is_stop_breached_by_price(
+            direction=runtime.direction,
+            price=price,
+            stop_price=runtime.rigid_stop_level,
+        ):
+            candidates.append(("Rigid stop loss", runtime.rigid_stop_level))
+        target_hard_stop = runtime.target_trailing_hard_stop
+        if (
+            runtime.target_trailing_armed
+            and not runtime.trailing_active
+            and target_hard_stop is not None
+            and self._is_stop_breached_by_price(
                 direction=runtime.direction,
                 price=price,
-                stop_price=runtime.rigid_stop_level,
-            ):
-                reason = "Rigid stop loss"
-                self._log.warning(
-                    "EmaAvwapPullback: EXIT SIGNAL exit_mode=%s symbol=%s "
-                    "reason=%s live=%.8f rigid_stop=%.8f",
-                    runtime.exit_mode.value,
-                    symbol,
-                    reason,
-                    price,
-                    runtime.rigid_stop_level,
-                )
-                self._notify_exit_signal(
-                    record,
-                    runtime=runtime,
-                    reason=reason,
-                    live_price=price,
-                    target_price=runtime.rigid_stop_level,
-                    avwap=avwap,
-                )
-                self._close_position(record, now, reason)
+                stop_price=target_hard_stop,
+            )
+        ):
+            candidates.append(("Target hard stop", target_hard_stop))
+        if not candidates:
+            return False
+        reason, stop = (
+            max(candidates, key=lambda item: item[1])
+            if runtime.direction == "long"
+            else min(candidates, key=lambda item: item[1])
+        )
+        self._log.warning(
+            "EmaAvwapPullback: EXIT SIGNAL exit_mode=%s symbol=%s "
+            "reason=%s live=%.8f stop=%.8f",
+            runtime.exit_mode.value,
+            record.symbol,
+            reason,
+            price,
+            stop,
+        )
+        if avwap is not None:
+            self._notify_exit_signal(
+                record,
+                runtime=runtime,
+                reason=reason,
+                live_price=price,
+                target_price=stop,
+                avwap=avwap,
+            )
+        self._close_position(record, now, reason)
+        return True
+
+    def _sync_target_trailing_stop(
+        self, record: PositionRecord, runtime: _PositionRuntime, now: datetime
+    ) -> None:
+        protective_stop = self._protective_stop_price(
+            direction=runtime.direction,
+            rigid_stop=runtime.rigid_stop_level,
+            trailing_stop=runtime.trailing_stop,
+            target_hard_stop=runtime.target_trailing_hard_stop,
+        )
+        if protective_stop is None:
+            return
+        if record.stop_loss is not None and (
+            protective_stop == record.stop_loss
+            or self._is_less_protective(
+                runtime.direction, protective_stop, record.stop_loss
+            )
+        ):
+            return
+        exchange_position = self._safe_get_position(record.symbol)
+        if exchange_position is None:
+            return
+        self._update_protective_stop(
+            record,
+            exchange_position,
+            protective_stop,
+            now,
+            reason="Target hard stop",
+            allow_widen=False,
+        )
 
     def _manage_tick_trailing(self, now: datetime) -> None:
         for symbol, record in list(self._state.active_positions.items()):
@@ -721,8 +824,20 @@ class EmaAvwapPositionMixin(EmaAvwapMixinTyping):
             price = self._latest_price_for_trailing(symbol)
             if price is None or price <= 0:
                 continue
-            activation = self._trailing_activation_level(
-                runtime.direction, runtime.last_avwap
+            target_trailing_enabled = self._target_trailing_is_enabled()
+            if (
+                target_trailing_enabled
+                and not runtime.target_trailing_armed
+                and not runtime.trailing_active
+            ):
+                continue
+            activation = (
+                runtime.target_trailing_activation_level
+                or runtime.trailing_activation_at_entry
+                if target_trailing_enabled
+                else self._trailing_activation_level(
+                    runtime.direction, runtime.last_avwap
+                )
             )
             stop_updated = False
             triggered = False
@@ -788,6 +903,7 @@ class EmaAvwapPositionMixin(EmaAvwapMixinTyping):
                 direction=runtime.direction,
                 rigid_stop=runtime.rigid_stop_level,
                 trailing_stop=runtime.trailing_stop,
+                target_hard_stop=runtime.target_trailing_hard_stop,
             )
             if protective_stop is None:
                 continue

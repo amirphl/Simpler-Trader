@@ -455,6 +455,32 @@ class BitunixExchange(Exchange):
             if stop_loss is not None
             else None
         )
+        meta = self._get_symbol_meta(symbol)
+        self._log.info(
+            "Bitunix: validated limit-entry parameters symbol=%s side=%s "
+            "raw_qty=%.10f normalized_qty=%.10f raw_price=%.10f "
+            "normalized_price=%.10f raw_stop=%s normalized_stop=%s "
+            "base_precision=%s quote_precision=%s min_trade_volume=%s "
+            "max_limit_order_volume=%s price_protect_scope=%s symbol_status=%s",
+            symbol,
+            side.value,
+            quantity,
+            normalized_qty,
+            price,
+            normalized_price,
+            f"{stop_loss:.10f}" if stop_loss is not None else "disabled",
+            (
+                f"{normalized_stop_loss:.10f}"
+                if normalized_stop_loss is not None
+                else "disabled"
+            ),
+            meta.get("basePrecision", "unavailable"),
+            meta.get("quotePrecision", "unavailable"),
+            meta.get("minTradeVolume", "unavailable"),
+            meta.get("maxLimitOrderVolume", "unavailable"),
+            meta.get("priceProtectScope", "unavailable"),
+            meta.get("symbolStatus", "unavailable"),
+        )
         response = self._client.place_order(
             symbol=symbol,
             side="BUY" if side == PositionSide.LONG else "SELL",

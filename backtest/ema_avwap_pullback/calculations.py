@@ -143,6 +143,24 @@ class EmaAvwapCalculationsMixin:
             return avwap.upper1 * (1.0 + threshold)
         return avwap.lower1 * (1.0 - threshold)
 
+    def _target_trailing_activation_level(
+        self, direction: Direction, target_level: float
+    ) -> float:
+        """Return the activation price measured from the selected target band."""
+        threshold = self._config.trailing_activation_threshold_pct / 100.0
+        if direction == "long":
+            return target_level * (1.0 + threshold)
+        return target_level * (1.0 - threshold)
+
+    def _target_trailing_hard_stop(
+        self, direction: Direction, target_level: float
+    ) -> float:
+        """Return the fixed stop installed as soon as a target is first touched."""
+        gap = self._config.trailing_gap_pct / 100.0
+        if direction == "long":
+            return target_level * (1.0 - gap)
+        return target_level * (1.0 + gap)
+
     def _target_band_level(
         self,
         direction: Direction,

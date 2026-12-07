@@ -67,6 +67,7 @@ class _FakeExchange:
         self.margin_mode_updates: list[tuple[str, MarginMode]] = []
         self.leverage_updates: list[tuple[str, int]] = []
         self.open_limit_attempts = 0
+        self.open_limit_error: Exception | None = None
         self.order_statuses: dict[str, dict[str, str]] = {}
         self.klines: list[list] = []
         self.kline_requests: list[tuple[str, str, int]] = []
@@ -117,6 +118,8 @@ class _FakeExchange:
         self.open_limit_attempts += 1
         self.open_orders.append((symbol, side, quantity, price, stop_loss))
         self.open_order_client_ids.append(client_id)
+        if self.open_limit_error is not None:
+            raise self.open_limit_error
         return OrderResult(
             order_id="order-1",
             symbol=symbol,
@@ -2831,6 +2834,189 @@ class EmaAvwapPullbackLiveCoordinatorTests(unittest.TestCase):
                     exchange.close_calls, [("ETHUSDT", PositionSide.LONG)]
                 )
 
+    def test_live_target_trailing_arms_activates_and_survives_state_roundtrip(self) -> None:
+        for exit_mode in ExitMode:
+            with self.subTest(exit_mode=exit_mode.value), TemporaryDirectory() as tmpdir:
+                exchange_position = Position(
+                    symbol="ETHUSDT",
+                    side=PositionSide.LONG,
+                    size=1.0,
+                    entry_price=100.0,
+                    leverage=2,
+                    margin_mode=MarginMode.ISOLATED,
+                    unrealized_pnl=0.0,
+                    position_id="pos-1",
+                )
+                exchange = _FakeExchange()
+                exchange.positions = [exchange_position]
+                coordinator = EmaAvwapPullbackLiveCoordinator(
+                    exchange=exchange,
+                    config=self._persistent_config(
+                        tmpdir,
+                        exit_mode=exit_mode,
+                        trailing_activation_threshold_pct=2.0,
+                        trailing_gap_pct=1.0,
+                    ),
+                )
+                record = PositionRecord(
+                    position_id="pos-1",
+                    symbol="ETHUSDT",
+                    side=PositionSide.LONG,
+                    entry_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    entry_price=100.0,
+                    quantity=1.0,
+                    leverage=2,
+                    margin_mode=MarginMode.ISOLATED,
+                    take_profit=None,
+                    stop_loss=97.0,
+                    strategy="ema_avwap_pullback",
+                )
+                runtime = _PositionRuntime(
+                    direction="long",
+                    anchor_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    setup_detected_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    entry_signal_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    raw_entry_price=100.0,
+                    dynamic_stop_at_entry=97.5,
+                    rigid_stop_level=97.0,
+                    trailing_activation_at_entry=102.0,
+                    entry_trigger_mode="live_tick",
+                    last_avwap=_short_avwap(),
+                    exit_mode=exit_mode,
+                )
+                coordinator._state.active_positions["ETHUSDT"] = record  # noqa: SLF001
+                coordinator._position_runtime_by_symbol["ETHUSDT"] = runtime  # noqa: SLF001
+                coordinator._last_snapshot_by_symbol["ETHUSDT"] = _snapshot()  # noqa: SLF001
+                target_avwap = replace(_short_avwap(), upper1=100.0)
+                coordinator._build_live_avwap_snapshot = lambda *args: (  # type: ignore[method-assign]  # noqa: SLF001,E501
+                    _snapshot(),
+                    target_avwap,
+                )
+                now = datetime(2026, 1, 1, 2, tzinfo=timezone.utc)
+                exchange.price = 100.0
+
+                coordinator._manage_live_position_exits(now)  # noqa: SLF001
+
+                self.assertEqual(exchange.close_calls, [])
+                self.assertTrue(runtime.target_trailing_armed)
+                self.assertFalse(runtime.trailing_active)
+                self.assertAlmostEqual(runtime.target_trailing_hard_stop or 0.0, 99.0)
+                self.assertAlmostEqual(
+                    runtime.target_trailing_activation_level or 0.0, 102.0
+                )
+                self.assertEqual(exchange.stop_updates, [99.0])
+
+                restored = coordinator._runtime_from_dict(  # noqa: SLF001
+                    coordinator._runtime_to_dict(runtime)  # noqa: SLF001
+                )
+                self.assertTrue(restored.target_trailing_armed)
+                self.assertEqual(
+                    restored.target_trailing_target_level,
+                    runtime.target_trailing_target_level,
+                )
+                self.assertEqual(
+                    restored.target_trailing_hard_stop,
+                    runtime.target_trailing_hard_stop,
+                )
+                self.assertEqual(
+                    restored.target_trailing_activation_level,
+                    runtime.target_trailing_activation_level,
+                )
+
+                exchange.price = 101.0
+                coordinator._manage_tick_trailing(now + timedelta(seconds=5))  # noqa: SLF001
+                self.assertFalse(runtime.trailing_active)
+
+                exchange.price = 103.0
+                coordinator._manage_tick_trailing(now + timedelta(seconds=10))  # noqa: SLF001
+                self.assertTrue(runtime.trailing_active)
+                self.assertAlmostEqual(runtime.extreme_price or 0.0, 103.0)
+                self.assertAlmostEqual(runtime.trailing_stop or 0.0, 101.97)
+                self.assertEqual(exchange.stop_updates[-1], runtime.trailing_stop)
+
+                exchange.price = 101.0
+                coordinator._manage_live_position_exits(now + timedelta(seconds=15))  # noqa: SLF001
+                self.assertEqual(exchange.close_calls, [])
+                coordinator._manage_tick_trailing(now + timedelta(seconds=15))  # noqa: SLF001
+                self.assertEqual(
+                    exchange.close_calls, [("ETHUSDT", PositionSide.LONG)]
+                )
+
+    def test_live_target_hard_stop_closes_before_trailing_activation(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            exchange_position = Position(
+                symbol="ETHUSDT",
+                side=PositionSide.LONG,
+                size=1.0,
+                entry_price=100.0,
+                leverage=2,
+                margin_mode=MarginMode.ISOLATED,
+                unrealized_pnl=0.0,
+                position_id="pos-1",
+            )
+            exchange = _FakeExchange()
+            exchange.positions = [exchange_position]
+            telegram = _FakeTelegram()
+            coordinator = EmaAvwapPullbackLiveCoordinator(
+                exchange=exchange,
+                config=self._persistent_config(
+                    tmpdir,
+                    exit_mode=ExitMode.CLOSE,
+                    trailing_activation_threshold_pct=2.0,
+                    trailing_gap_pct=1.0,
+                ),
+                telegram_client=telegram,  # type: ignore[arg-type]
+            )
+            record = PositionRecord(
+                position_id="pos-1",
+                symbol="ETHUSDT",
+                side=PositionSide.LONG,
+                entry_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                entry_price=100.0,
+                quantity=1.0,
+                leverage=2,
+                margin_mode=MarginMode.ISOLATED,
+                take_profit=None,
+                stop_loss=97.0,
+                strategy="ema_avwap_pullback",
+            )
+            runtime = _PositionRuntime(
+                direction="long",
+                anchor_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                setup_detected_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                entry_signal_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                raw_entry_price=100.0,
+                dynamic_stop_at_entry=97.5,
+                rigid_stop_level=97.0,
+                trailing_activation_at_entry=102.0,
+                entry_trigger_mode="live_tick",
+                last_avwap=_short_avwap(),
+                exit_mode=ExitMode.CLOSE,
+            )
+            coordinator._state.active_positions["ETHUSDT"] = record  # noqa: SLF001
+            coordinator._position_runtime_by_symbol["ETHUSDT"] = runtime  # noqa: SLF001
+            coordinator._last_snapshot_by_symbol["ETHUSDT"] = _snapshot()  # noqa: SLF001
+            coordinator._build_live_avwap_snapshot = lambda *args: (  # type: ignore[method-assign]  # noqa: SLF001,E501
+                _snapshot(),
+                replace(_short_avwap(), upper1=100.0),
+            )
+            now = datetime(2026, 1, 1, 2, tzinfo=timezone.utc)
+
+            exchange.price = 100.0
+            coordinator._manage_live_position_exits(now)  # noqa: SLF001
+            self.assertTrue(runtime.target_trailing_armed)
+            self.assertFalse(runtime.trailing_active)
+
+            exchange.price = 99.0
+            coordinator._last_snapshot_by_symbol.clear()  # noqa: SLF001
+            coordinator._manage_live_position_exits(now + timedelta(seconds=5))  # noqa: SLF001
+
+            self.assertFalse(runtime.trailing_active)
+            self.assertEqual(exchange.close_calls, [("ETHUSDT", PositionSide.LONG)])
+            self.assertTrue(
+                any("Reason: Target hard stop" in message for message in telegram.messages)
+            )
+
     def test_zero_gap_trailing_closes_on_its_activation_tick(self) -> None:
         with TemporaryDirectory() as tmpdir:
             exchange = _FakeExchange()
@@ -2917,13 +3103,44 @@ class EmaAvwapPullbackLiveCoordinatorTests(unittest.TestCase):
             )
 
             message = telegram.messages[0]
-            self.assertIn("[EMA AVWAP ENTRY SIGNAL]", message)
+            self.assertIn("[EMA AVWAP ENTRY ORDER ACCEPTED]", message)
+            self.assertIn("Status: accepted by exchange; awaiting fill", message)
+            self.assertIn("Order ID: order-1", message)
             self.assertIn("Entry Mode: live", message)
             self.assertIn("Exit Mode: close", message)
             self.assertIn("Trigger: intrabar", message)
             self.assertIn("EMA: 99", message)
             self.assertIn("AVWAP Middle: 100", message)
             self.assertIn("Exit Band: 2 @ 105", message)
+
+    def test_rejected_entry_notifies_rejection_without_claiming_execution(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            exchange = _FakeExchange()
+            exchange.open_limit_error = ValueError(
+                "Bitunix error code 10002: Parameter error"
+            )
+            telegram = _FakeTelegram()
+            coordinator = EmaAvwapPullbackLiveCoordinator(
+                exchange=exchange,
+                config=self._persistent_config(tmpdir),
+                telegram_client=telegram,  # type: ignore[arg-type]
+            )
+
+            coordinator._queue_entry_candidate(  # noqa: SLF001
+                _candidate(), datetime(2026, 1, 1, tzinfo=timezone.utc)
+            )
+
+            self.assertEqual(exchange.open_limit_attempts, 1)
+            self.assertEqual(len(telegram.messages), 1)
+            message = telegram.messages[0]
+            self.assertIn("[EMA AVWAP ENTRY ORDER REJECTED]", message)
+            self.assertIn(
+                "Status: rejected by exchange; no position was opened", message
+            )
+            self.assertIn("Parameter error", message)
+            self.assertNotIn("ENTRY ORDER ACCEPTED", message)
+            self.assertNotIn("ENTRY EXECUTED", message)
+            coordinator.stop()
 
 
 if __name__ == "__main__":

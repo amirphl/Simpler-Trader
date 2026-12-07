@@ -1,0 +1,14 @@
+{
+    "[python]": {
+        "editor.codeActionsOnSave": {
+            "source.fixAll.ruff": "explicit",
+            "source.organizeImports.ruff": "explicit"
+        },
+        "editor.defaultFormatter": "charliermarsh.ruff",
+        "editor.formatOnSave": true
+    },
+    "python-envs.defaultEnvManager": "ms-python.python:venv",
+    "python.languageServer": "None",
+    "ruff.configuration": "${workspaceFolder}/pyproject.toml",
+    "ty.configurationFile": "${workspaceFolder}/ty.toml"
+}
