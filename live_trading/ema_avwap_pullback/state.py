@@ -127,6 +127,13 @@ class _PositionRuntime:
     trailing_activation_at_entry: float
     entry_trigger_mode: str
     last_avwap: _AvwapSnapshot | None = None
+    # A positive activation threshold turns a target touch into a two-stage
+    # protection workflow: first arm a fixed target-gap stop, then activate
+    # the normal one-way trailing stop at the stored threshold.
+    target_trailing_armed: bool = False
+    target_trailing_target_level: float | None = None
+    target_trailing_hard_stop: float | None = None
+    target_trailing_activation_level: float | None = None
     trailing_active: bool = False
     trailing_stop: float | None = None
     extreme_price: float | None = None

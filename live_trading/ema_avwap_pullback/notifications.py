@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from ..models import PositionRecord
+from ..models import PendingEntryRecord, PositionRecord
 from ._mixin_typing import EmaAvwapMixinTyping
 from .config import EntryMode
 from .state import _AvwapSnapshot, _EntryCandidate, _PositionRuntime
@@ -29,7 +29,10 @@ class EmaAvwapNotificationMixin(EmaAvwapMixinTyping):
                 exc,
             )
 
-    def _notify_entry_signal(self, candidate: _EntryCandidate) -> None:
+    def _notify_entry_order_accepted(
+        self, candidate: _EntryCandidate, *, order_id: str
+    ) -> None:
+        """Notify only after the exchange has acknowledged the entry order."""
         target_band = candidate.exit_band.number
         if candidate.entry_mode is EntryMode.CLOSE:
             reason = (
@@ -44,8 +47,10 @@ class EmaAvwapNotificationMixin(EmaAvwapMixinTyping):
         )
         self._send_trade_notification(
             symbol=candidate.symbol,
-            event="ENTRY SIGNAL",
+            event="ENTRY ORDER ACCEPTED",
             lines=[
+                "Status: accepted by exchange; awaiting fill",
+                f"Order ID: {order_id}",
                 f"Entry Mode: {candidate.entry_mode.value}",
                 f"Exit Mode: {candidate.exit_mode.value}",
                 f"Timeframe: {self._cfg.timeframe}",
@@ -68,6 +73,27 @@ class EmaAvwapNotificationMixin(EmaAvwapMixinTyping):
                 else "Rigid Stop: disabled",
                 f"Anchor: {candidate.anchor_time.isoformat()}",
                 f"Signal Time: {candidate.signal_time.isoformat()}",
+            ],
+        )
+
+    def _notify_entry_order_rejected(
+        self, pending: PendingEntryRecord, *, error: Exception
+    ) -> None:
+        """Make a definitive exchange rejection visible without implying a trade."""
+        self._send_trade_notification(
+            symbol=pending.symbol,
+            event="ENTRY ORDER REJECTED",
+            lines=[
+                "Status: rejected by exchange; no position was opened",
+                f"Side: {pending.side.value}",
+                f"Entry: {pending.entry_price:.8g}",
+                f"Qty: {pending.quantity:.8g}",
+                f"Rigid Stop: {pending.stop_for_risk:.8g}"
+                if pending.stop_for_risk > 0
+                else "Rigid Stop: disabled",
+                f"Client Order ID: {pending.client_id or 'unavailable'}",
+                f"Exchange Error: {error}",
+                f"Time: {datetime.now(timezone.utc).isoformat()}",
             ],
         )
 

@@ -98,6 +98,27 @@ class EmaAvwapCalculationMixin(EmaAvwapMixinTyping):
             return avwap.upper1 * (1.0 + threshold)
         return avwap.lower1 * (1.0 - threshold)
 
+    def _target_trailing_is_enabled(self) -> bool:
+        return self._cfg.trailing_activation_threshold_pct > 0
+
+    def _target_trailing_activation_level(
+        self, direction: Direction, target_level: float
+    ) -> float:
+        """Return the activation price measured from the selected target band."""
+        threshold = self._cfg.trailing_activation_threshold_pct / 100.0
+        if direction == "long":
+            return target_level * (1.0 + threshold)
+        return target_level * (1.0 - threshold)
+
+    def _target_trailing_hard_stop(
+        self, direction: Direction, target_level: float
+    ) -> float:
+        """Return the fixed stop installed immediately after a target touch."""
+        gap = self._cfg.trailing_gap_pct / 100.0
+        if direction == "long":
+            return target_level * (1.0 - gap)
+        return target_level * (1.0 + gap)
+
     def _target_band_number(self, exit_band: ExitBand | None = None) -> int:
         band = self._cfg.exit_band if exit_band is None else exit_band
         return band.number
@@ -345,11 +366,24 @@ class EmaAvwapCalculationMixin(EmaAvwapMixinTyping):
         self, runtime: _PositionRuntime, trailing_stop: float
     ) -> float:
         rigid_stop = runtime.rigid_stop_level
-        if rigid_stop is None:
-            return trailing_stop
         if runtime.direction == "long":
-            return max(trailing_stop, rigid_stop)
-        return min(trailing_stop, rigid_stop)
+            protected_stop = (
+                max(trailing_stop, rigid_stop)
+                if rigid_stop is not None
+                else trailing_stop
+            )
+            if runtime.trailing_stop is not None:
+                return max(protected_stop, runtime.trailing_stop)
+            return protected_stop
+
+        protected_stop = (
+            min(trailing_stop, rigid_stop)
+            if rigid_stop is not None
+            else trailing_stop
+        )
+        if runtime.trailing_stop is not None:
+            return min(protected_stop, runtime.trailing_stop)
+        return protected_stop
 
     # ------------------------------------------------------------------
     # Utility helpers
@@ -514,9 +548,12 @@ class EmaAvwapCalculationMixin(EmaAvwapMixinTyping):
         direction: Direction,
         rigid_stop: float | None,
         trailing_stop: float | None,
+        target_hard_stop: float | None = None,
     ) -> float | None:
         candidates = [
-            stop for stop in (rigid_stop, trailing_stop) if stop is not None
+            stop
+            for stop in (rigid_stop, target_hard_stop, trailing_stop)
+            if stop is not None
         ]
         if not candidates:
             return None

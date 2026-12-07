@@ -585,6 +585,10 @@ class EmaAvwapPersistenceMixin(EmaAvwapMixinTyping):
             "last_avwap": self._avwap_to_dict(runtime.last_avwap)
             if runtime.last_avwap
             else None,
+            "target_trailing_armed": runtime.target_trailing_armed,
+            "target_trailing_target_level": runtime.target_trailing_target_level,
+            "target_trailing_hard_stop": runtime.target_trailing_hard_stop,
+            "target_trailing_activation_level": runtime.target_trailing_activation_level,
             "trailing_active": runtime.trailing_active,
             "trailing_stop": runtime.trailing_stop,
             "extreme_price": runtime.extreme_price,
@@ -604,6 +608,22 @@ class EmaAvwapPersistenceMixin(EmaAvwapMixinTyping):
             last_avwap=self._avwap_from_dict(data["last_avwap"])
             if data.get("last_avwap")
             else None,
+            target_trailing_armed=bool(data.get("target_trailing_armed", False)),
+            target_trailing_target_level=(
+                float(data["target_trailing_target_level"])
+                if data.get("target_trailing_target_level") is not None
+                else None
+            ),
+            target_trailing_hard_stop=(
+                float(data["target_trailing_hard_stop"])
+                if data.get("target_trailing_hard_stop") is not None
+                else None
+            ),
+            target_trailing_activation_level=(
+                float(data["target_trailing_activation_level"])
+                if data.get("target_trailing_activation_level") is not None
+                else None
+            ),
             trailing_active=bool(data.get("trailing_active", False)),
             trailing_stop=data.get("trailing_stop"),
             extreme_price=data.get("extreme_price"),
