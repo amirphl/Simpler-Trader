@@ -93,8 +93,11 @@ class EmaAvwapPullbackStrategy(
 
         trades: List[TradePerformance] = []
         decision_log: List[Dict[str, Any]] = []
+        target_trailing_enabled = cfg.trailing_activation_threshold_pct > 0
         is_closed_candle_compatible = (
-            cfg.entry_mode is EntryMode.CLOSE and cfg.exit_mode is ExitMode.CLOSE
+            cfg.entry_mode is EntryMode.CLOSE
+            and cfg.exit_mode is ExitMode.CLOSE
+            and not target_trailing_enabled
         )
         stats: Dict[str, Any] = {
             "config": self._config_as_dict(),
@@ -122,9 +125,13 @@ class EmaAvwapPullbackStrategy(
                     else "next_candle_open_first_live_quote_proxy"
                 ),
                 "exit_fill_model": (
-                    "closed_candle_avwap_target_emulation"
-                    if cfg.exit_mode is ExitMode.CLOSE
-                    else "ohlc_live_avwap_target_emulation"
+                    "ohlc_target_hard_stop_and_trailing_emulation"
+                    if target_trailing_enabled
+                    else (
+                        "closed_candle_avwap_target_emulation"
+                        if cfg.exit_mode is ExitMode.CLOSE
+                        else "ohlc_live_avwap_target_emulation"
+                    )
                 ),
                 "gap_fill_model": "next_observed_open_proxy",
                 "intrabar_price_path": "open -> nearest extreme -> far extreme -> close",
@@ -136,7 +143,10 @@ class EmaAvwapPullbackStrategy(
                 ),
                 "target_avwap_value_source": (
                     "closed_candle_snapshot"
-                    if cfg.exit_mode is ExitMode.CLOSE
+                    if (
+                        cfg.exit_mode is ExitMode.CLOSE
+                        and cfg.trailing_activation_threshold_pct <= 0
+                    )
                     else "completed_bar_proxy_for_forming_candle"
                 ),
                 "live_kline_limitation": (
@@ -145,10 +155,18 @@ class EmaAvwapPullbackStrategy(
                     "that bar's final AVWAP snapshot as a deterministic proxy."
                 ),
                 "dynamic_trailing_management": (
-                    "enabled: live-equivalent activation and ratchet rules over "
+                    "positive activation threshold: target touch arms a fixed "
+                    "target-gap stop, then the deterministic OHLC path proxy "
+                    "activates and ratchets the trail"
+                    if target_trailing_enabled
+                    else "enabled: live-equivalent activation and ratchet rules over "
                     "the deterministic OHLC path proxy"
                 ),
-                "protective_stop_model": "rigid_stop_plus_ratcheting_trailing_stop",
+                "protective_stop_model": (
+                    "rigid_stop_plus_target_gap_hard_stop_plus_ratcheting_trailing_stop"
+                    if target_trailing_enabled
+                    else "rigid_stop_plus_ratcheting_trailing_stop"
+                ),
                 "market_data": "Binance USDⓈ-M perpetual futures",
                 "local_futures_symbol": cfg.symbol,
                 "binance_api_symbol": cfg.symbol[:-2],
@@ -189,9 +207,11 @@ class EmaAvwapPullbackStrategy(
             "stop_exits": 0,
             "rigid_stop_exits": 0,
             "trailing_exits": 0,
+            "target_hard_stop_exits": 0,
             "target_exits_band_1": 0,
             "target_exits_band_2": 0,
             "end_of_backtest_exits": 0,
+            "target_trailing_arms": 0,
             "trailing_activations": 0,
             "trailing_updates": 0,
             "decision_log_truncated_count": 0,
@@ -418,7 +438,10 @@ class EmaAvwapPullbackStrategy(
                 exit_reason="End of backtest",
                 raw_exit_price=last_candle.close,
                 stop_level=avwap.lower1 if position.direction == "long" else avwap.upper1,
-                activation_level=self._trailing_activation_level(position.direction, avwap),
+                activation_level=(
+                    position.target_trailing_activation_level
+                    or self._trailing_activation_level(position.direction, avwap)
+                ),
                 target_level=self._target_band_level(
                     position.direction, avwap, position.exit_band
                 ),
@@ -959,7 +982,12 @@ class EmaAvwapPullbackStrategy(
             return self._setup_after_skipped_entry(setup, entry_mode), None
 
         entry_fee = entry_price * qty * self._config.taker_fee_pct
-        trailing_activation_level = self._trailing_activation_level(setup.direction, avwap)
+        target_level = self._target_band_level(setup.direction, avwap, exit_band)
+        trailing_activation_level = (
+            self._target_trailing_activation_level(setup.direction, target_level)
+            if self._target_trailing_is_enabled()
+            else self._trailing_activation_level(setup.direction, avwap)
+        )
         estimated_entry_slippage_cost = sizing.entry_slippage_per_unit * qty
         estimated_exit_slippage_cost = sizing.exit_slippage_per_unit * qty
         estimated_exit_fee = sizing.exit_fee_per_unit * qty
@@ -1050,7 +1078,7 @@ class EmaAvwapPullbackStrategy(
                 "rigid_stop_loss_pct": self._config.rigid_stop_loss_pct,
                 "rigid_stop_loss_level": rigid_stop_level,
                 "trailing_activation_level": trailing_activation_level,
-                "target_level": self._target_band_level(setup.direction, avwap, exit_band),
+                "target_level": target_level,
                 "vwap_middle_line": avwap.vwap,
                 "upper_band_1": avwap.upper1,
                 "lower_band_1": avwap.lower1,
@@ -1079,31 +1107,59 @@ class EmaAvwapPullbackStrategy(
         trailing_avwap: _AvwapSnapshot | None = None,
         path_override: Sequence[float] | None = None,
     ) -> _ExitDecision | None:
-        """Emulate live target, rigid-stop, and trailing decisions over OHLC.
+        """Emulate tick-based target, hard-stop, and trailing decisions over OHLC.
 
-        The live coordinator observes individual prices, whereas historical
-        candles only provide OHLC.  We therefore process the deterministic
-        ``open -> nearest extreme -> far extreme -> close`` proxy already used
-        by the strategy.  At every observed price the ordering is the same as
-        live trading: target first, then protective stops; a trailing stop only
-        activates or ratchets on a favourable move.  A zero-percent trailing
-        gap is the intentional exception: its inclusive stop condition fires
-        at the activating price in both live and backtest execution.
+        Historical OHLC cannot reproduce every quote, so the strategy uses its
+        deterministic ``open -> nearest extreme -> far extreme -> close`` path
+        proxy.  With a positive activation threshold, touching the configured
+        target no longer exits: it arms a fixed target-gap stop and only turns
+        on the ratcheting trail after the threshold above/below that *same*
+        target has been reached.
         """
         stop_level = avwap.lower1 if position.direction == "long" else avwap.upper1
         trailing_reference = trailing_avwap or avwap
         rigid_stop_level = position.rigid_stop_level_at_entry
-        activation_level = self._trailing_activation_level(
-            position.direction, trailing_reference
-        )
         exit_mode = position.exit_mode
         exit_band = position.exit_band
         target_level = self._target_band_level(
             position.direction, avwap, exit_band
         )
+        target_trailing_enabled = self._target_trailing_is_enabled()
+        activation_level = (
+            position.target_trailing_activation_level
+            or (
+                self._target_trailing_activation_level(
+                    position.direction, target_level
+                )
+                if target_trailing_enabled
+                else self._trailing_activation_level(
+                    position.direction, trailing_reference
+                )
+            )
+        )
         target_reason = f"AVWAP band {exit_band.number} target"
         close_target_reason = f"{target_reason} on candle close"
-        target_is_live = exit_mode is ExitMode.LIVE
+        # A positive threshold makes the selected band a tick-level arming
+        # event even when ordinary AVWAP exits are configured for candle close.
+        target_is_live = (
+            exit_mode is ExitMode.LIVE and not target_trailing_enabled
+        )
+
+        def exit_decision(reason: str, raw_exit_price: float) -> _ExitDecision:
+            return _ExitDecision(
+                reason=reason,
+                raw_exit_price=raw_exit_price,
+                stop_level=(
+                    position.target_trailing_hard_stop
+                    if reason == "Target hard stop"
+                    and position.target_trailing_hard_stop is not None
+                    else stop_level
+                ),
+                activation_level=(
+                    position.target_trailing_activation_level or activation_level
+                ),
+                target_level=target_level,
+            )
 
         if path_override is None:
             gap_exit = self._first_exit_on_price_move(
@@ -1117,19 +1173,16 @@ class EmaAvwapPullbackStrategy(
                     position.trailing_stop if position.trailing_active else None
                 ),
                 include_target=target_is_live,
+                target_hard_stop=(
+                    position.target_trailing_hard_stop
+                    if position.target_trailing_armed
+                    else None
+                ),
             )
             if gap_exit is not None:
-                return _ExitDecision(
-                    reason=gap_exit[0],
-                    # Live target/stop checks run on the currently observed
-                    # quote.  A historical bar gap therefore exits at the
-                    # next observed open proxy, not at an unavailable exact
-                    # intersection within the gap.
-                    raw_exit_price=candle.open,
-                    stop_level=stop_level,
-                    activation_level=activation_level,
-                    target_level=target_level,
-                )
+                # A historical bar gap has no executable quote at the exact
+                # crossing, so it exits at the next observed open proxy.
+                return exit_decision(gap_exit[0], candle.open)
             path = (candle.open, *self._price_path(candle))
         else:
             path = tuple(path_override)
@@ -1147,34 +1200,26 @@ class EmaAvwapPullbackStrategy(
                 else close_target_reason
             ),
             rigid_stop_level=rigid_stop_level,
-            include_target=target_is_live or len(path) == 1,
+            include_target=(
+                target_is_live or (len(path) == 1 and not target_trailing_enabled)
+            ),
         )
         if observed_exit is not None:
-            return _ExitDecision(
-                reason=observed_exit[0],
-                raw_exit_price=first_price,
-                stop_level=stop_level,
-                activation_level=activation_level,
-                target_level=target_level,
-            )
+            return exit_decision(observed_exit[0], first_price)
         trailing_exit = self._advance_trailing_at_price(
             position=position,
             price=first_price,
             candle=candle,
             candle_index=candle_index,
             activation_level=activation_level,
+            target_level=target_level,
+            target_trailing_enabled=target_trailing_enabled,
             avwap=avwap,
             stats=stats,
             decision_log=decision_log,
         )
         if trailing_exit is not None:
-            return _ExitDecision(
-                reason=trailing_exit[0],
-                raw_exit_price=trailing_exit[1],
-                stop_level=stop_level,
-                activation_level=activation_level,
-                target_level=target_level,
-            )
+            return exit_decision(trailing_exit[0], trailing_exit[1])
 
         start_price = first_price
         for path_index, end_price in enumerate(path[1:], start=1):
@@ -1189,32 +1234,26 @@ class EmaAvwapPullbackStrategy(
                     position.trailing_stop if position.trailing_active else None
                 ),
                 include_target=target_is_live,
+                target_hard_stop=(
+                    position.target_trailing_hard_stop
+                    if position.target_trailing_armed
+                    else None
+                ),
             )
             if crossed is not None:
-                return _ExitDecision(
-                    reason=crossed[0],
-                    raw_exit_price=crossed[1],
-                    stop_level=stop_level,
-                    activation_level=activation_level,
-                    target_level=target_level,
-                )
+                return exit_decision(crossed[0], crossed[1])
             is_close = path_index == len(path) - 1
             if (
                 is_close
                 and not target_is_live
+                and not target_trailing_enabled
                 and self._target_is_touched(
                     direction=position.direction,
                     price=end_price,
                     target=target_level,
                 )
             ):
-                return _ExitDecision(
-                    reason=close_target_reason,
-                    raw_exit_price=end_price,
-                    stop_level=stop_level,
-                    activation_level=activation_level,
-                    target_level=target_level,
-                )
+                return exit_decision(close_target_reason, end_price)
 
             trailing_exit = self._advance_trailing_on_price_move(
                 position=position,
@@ -1223,18 +1262,14 @@ class EmaAvwapPullbackStrategy(
                 candle=candle,
                 candle_index=candle_index,
                 activation_level=activation_level,
+                target_level=target_level,
+                target_trailing_enabled=target_trailing_enabled,
                 avwap=avwap,
                 stats=stats,
                 decision_log=decision_log,
             )
             if trailing_exit is not None:
-                return _ExitDecision(
-                    reason=trailing_exit[0],
-                    raw_exit_price=trailing_exit[1],
-                    stop_level=stop_level,
-                    activation_level=activation_level,
-                    target_level=target_level,
-                )
+                return exit_decision(trailing_exit[0], trailing_exit[1])
             start_price = end_price
         return None
 
@@ -1256,16 +1291,25 @@ class EmaAvwapPullbackStrategy(
             return target_reason, target_level
 
         candidates: List[Tuple[str, float]] = []
+        target_hard_stop = (
+            position.target_trailing_hard_stop
+            if position.target_trailing_armed
+            else None
+        )
         trailing_stop = position.trailing_stop if position.trailing_active else None
         if position.direction == "long":
             if trailing_stop is not None and price <= trailing_stop:
                 candidates.append(("Trailing stop", trailing_stop))
+            if target_hard_stop is not None and price <= target_hard_stop:
+                candidates.append(("Target hard stop", target_hard_stop))
             if rigid_stop_level is not None and price <= rigid_stop_level:
                 candidates.append(("Rigid stop loss", rigid_stop_level))
             return max(candidates, key=lambda item: item[1]) if candidates else None
 
         if trailing_stop is not None and price >= trailing_stop:
             candidates.append(("Trailing stop", trailing_stop))
+        if target_hard_stop is not None and price >= target_hard_stop:
+            candidates.append(("Target hard stop", target_hard_stop))
         if rigid_stop_level is not None and price >= rigid_stop_level:
             candidates.append(("Rigid stop loss", rigid_stop_level))
         return min(candidates, key=lambda item: item[1]) if candidates else None
@@ -1281,6 +1325,7 @@ class EmaAvwapPullbackStrategy(
         rigid_stop_level: float | None,
         trailing_stop: float | None,
         include_target: bool,
+        target_hard_stop: float | None,
     ) -> Tuple[str, float] | None:
         """Return the first executable level reached on one price segment."""
         if end_price == start_price:
@@ -1298,6 +1343,11 @@ class EmaAvwapPullbackStrategy(
                 if trailing_stop is not None and start_price > trailing_stop >= end_price:
                     candidates.append(("Trailing stop", trailing_stop))
                 if (
+                    target_hard_stop is not None
+                    and start_price > target_hard_stop >= end_price
+                ):
+                    candidates.append(("Target hard stop", target_hard_stop))
+                if (
                     rigid_stop_level is not None
                     and start_price > rigid_stop_level >= end_price
                 ):
@@ -1312,6 +1362,11 @@ class EmaAvwapPullbackStrategy(
             if end_price > start_price:
                 if trailing_stop is not None and start_price < trailing_stop <= end_price:
                     candidates.append(("Trailing stop", trailing_stop))
+                if (
+                    target_hard_stop is not None
+                    and start_price < target_hard_stop <= end_price
+                ):
+                    candidates.append(("Target hard stop", target_hard_stop))
                 if (
                     rigid_stop_level is not None
                     and start_price < rigid_stop_level <= end_price
@@ -1334,10 +1389,92 @@ class EmaAvwapPullbackStrategy(
         candle: Candle,
         candle_index: int,
         activation_level: float,
+        target_level: float,
+        target_trailing_enabled: bool,
         avwap: _AvwapSnapshot,
         stats: Dict[str, Any],
         decision_log: List[Dict[str, Any]],
     ) -> Tuple[str, float] | None:
+        if target_trailing_enabled:
+            if (
+                not position.target_trailing_armed
+                and self._target_is_touched(
+                    direction=position.direction,
+                    price=price,
+                    target=target_level,
+                )
+            ):
+                self._arm_target_trailing(
+                    position=position,
+                    target_level=target_level,
+                    candle=candle,
+                    candle_index=candle_index,
+                    avwap=avwap,
+                    stats=stats,
+                    decision_log=decision_log,
+                )
+            if not position.target_trailing_armed:
+                return None
+
+            hard_stop = position.target_trailing_hard_stop
+            if hard_stop is not None and (
+                (position.direction == "long" and price <= hard_stop)
+                or (position.direction == "short" and price >= hard_stop)
+            ):
+                return "Target hard stop", hard_stop
+
+            # The activation price is anchored to the target that first armed
+            # the stop.  It must not drift with later AVWAP values.
+            activation_level = position.target_trailing_activation_level or activation_level
+            if position.direction == "long":
+                if not position.trailing_active and price >= activation_level:
+                    self._activate_long_trailing(
+                        position=position,
+                        extreme_price=activation_level,
+                        candle=candle,
+                        candle_index=candle_index,
+                        activation_level=activation_level,
+                        avwap=avwap,
+                        mode="target_threshold",
+                        stats=stats,
+                        decision_log=decision_log,
+                    )
+                if position.trailing_active and price > activation_level:
+                    self._update_long_trailing(
+                        position=position,
+                        extreme_price=price,
+                        candle=candle,
+                        candle_index=candle_index,
+                        avwap=avwap,
+                        stats=stats,
+                        decision_log=decision_log,
+                    )
+                return self._trailing_exit_at_price(position=position, price=price)
+
+            if not position.trailing_active and price <= activation_level:
+                self._activate_short_trailing(
+                    position=position,
+                    extreme_price=activation_level,
+                    candle=candle,
+                    candle_index=candle_index,
+                    activation_level=activation_level,
+                    avwap=avwap,
+                    mode="target_threshold",
+                    stats=stats,
+                    decision_log=decision_log,
+                )
+            if position.trailing_active and price < activation_level:
+                self._update_short_trailing(
+                    position=position,
+                    extreme_price=price,
+                    candle=candle,
+                    candle_index=candle_index,
+                    avwap=avwap,
+                    stats=stats,
+                    decision_log=decision_log,
+                )
+            return self._trailing_exit_at_price(position=position, price=price)
+
         if position.direction == "long":
             if not position.trailing_active and price >= activation_level:
                 self._activate_long_trailing(
@@ -1396,6 +1533,8 @@ class EmaAvwapPullbackStrategy(
         candle: Candle,
         candle_index: int,
         activation_level: float,
+        target_level: float,
+        target_trailing_enabled: bool,
         avwap: _AvwapSnapshot,
         stats: Dict[str, Any],
         decision_log: List[Dict[str, Any]],
@@ -1407,6 +1546,8 @@ class EmaAvwapPullbackStrategy(
                 candle=candle,
                 candle_index=candle_index,
                 activation_level=activation_level,
+                target_level=target_level,
+                target_trailing_enabled=target_trailing_enabled,
                 avwap=avwap,
                 stats=stats,
                 decision_log=decision_log,
@@ -1418,6 +1559,8 @@ class EmaAvwapPullbackStrategy(
                 candle=candle,
                 candle_index=candle_index,
                 activation_level=activation_level,
+                target_level=target_level,
+                target_trailing_enabled=target_trailing_enabled,
                 avwap=avwap,
                 stats=stats,
                 decision_log=decision_log,
@@ -1440,6 +1583,59 @@ class EmaAvwapPullbackStrategy(
         if direction == "long":
             return price >= target
         return price <= target
+
+    def _target_trailing_is_enabled(self) -> bool:
+        """Whether a target touch starts the two-stage trailing workflow."""
+        return self._config.trailing_activation_threshold_pct > 0
+
+    def _arm_target_trailing(
+        self,
+        *,
+        position: _PositionState,
+        target_level: float,
+        candle: Candle,
+        candle_index: int,
+        avwap: _AvwapSnapshot,
+        stats: Dict[str, Any],
+        decision_log: List[Dict[str, Any]],
+    ) -> None:
+        """Install the target-gap hard stop before trailing is fully active."""
+        if position.target_trailing_armed:
+            return
+        hard_stop = self._target_trailing_hard_stop(position.direction, target_level)
+        activation_level = self._target_trailing_activation_level(
+            position.direction, target_level
+        )
+        position.target_trailing_armed = True
+        position.target_trailing_target_level = target_level
+        position.target_trailing_hard_stop = hard_stop
+        position.target_trailing_activation_level = activation_level
+        stats["target_trailing_arms"] = int(stats.get("target_trailing_arms", 0)) + 1
+        self._record_event(
+            decision_log=decision_log,
+            stats=stats,
+            event="target_trailing_armed",
+            payload={
+                "timestamp": candle.close_time.isoformat(),
+                "candle_index": candle_index,
+                "setup_type": position.direction,
+                "target_level": target_level,
+                "target_hard_stop": hard_stop,
+                "trailing_activation_level": activation_level,
+                "upper_band_1": avwap.upper1,
+                "lower_band_1": avwap.lower1,
+                "upper_band_2": avwap.upper2,
+                "lower_band_2": avwap.lower2,
+            },
+        )
+        self._log.info(
+            "Armed %s target trailing on candle %s: target=%.6f hard_stop=%.6f activation=%.6f",
+            position.direction,
+            candle_index,
+            target_level,
+            hard_stop,
+            activation_level,
+        )
 
     def _rigid_stop_is_touched(
         self, *, direction: Direction, price: float, rigid_stop: float
@@ -1753,12 +1949,34 @@ class EmaAvwapPullbackStrategy(
         )
 
     def _constrain_trailing_stop(self, position: _PositionState, trailing_stop: float) -> float:
+        """Return a stop that can only become more protective.
+
+        The extreme-price checks normally make this true already, but keeping
+        the invariant here is important: a restored position, a rounded
+        value, or a future change to the trailing calculation must never make
+        an active trail give back protection.  Long stops may only rise;
+        short stops may only fall.  The rigid stop remains the minimum
+        protection before the trailing stop has moved beyond it.
+        """
         rigid_stop = position.rigid_stop_level_at_entry
-        if rigid_stop is None:
-            return trailing_stop
         if position.direction == "long":
-            return max(trailing_stop, rigid_stop)
-        return min(trailing_stop, rigid_stop)
+            protected_stop = (
+                max(trailing_stop, rigid_stop)
+                if rigid_stop is not None
+                else trailing_stop
+            )
+            if position.trailing_stop is not None:
+                return max(protected_stop, position.trailing_stop)
+            return protected_stop
+
+        protected_stop = (
+            min(trailing_stop, rigid_stop)
+            if rigid_stop is not None
+            else trailing_stop
+        )
+        if position.trailing_stop is not None:
+            return min(protected_stop, position.trailing_stop)
+        return protected_stop
 
     @staticmethod
     def _funding_pnl_for_position(
@@ -1895,6 +2113,10 @@ class EmaAvwapPullbackStrategy(
             "rigid_stop_level_at_entry": position.rigid_stop_level_at_entry,
             "trailing_activation_level_at_entry": position.trailing_activation_level_at_entry,
             "trailing_activation_level_at_exit": activation_level,
+            "target_trailing_armed": position.target_trailing_armed,
+            "target_trailing_target_level": position.target_trailing_target_level,
+            "target_trailing_hard_stop": position.target_trailing_hard_stop,
+            "target_trailing_activation_level": position.target_trailing_activation_level,
             "trailing_stop": position.trailing_stop,
             "reason": exit_reason,
             "target_level_at_exit": target_level,
@@ -1918,6 +2140,8 @@ class EmaAvwapPullbackStrategy(
             stats["rigid_stop_exits"] += 1
         elif exit_reason == "Trailing stop":
             stats["trailing_exits"] += 1
+        elif exit_reason == "Target hard stop":
+            stats["target_hard_stop_exits"] += 1
         elif exit_reason.startswith("AVWAP band 1 target"):
             stats["target_exits_band_1"] += 1
         elif exit_reason.startswith("AVWAP band 2 target"):
@@ -1955,6 +2179,9 @@ class EmaAvwapPullbackStrategy(
                 "position_notional_budget": position.position_notional_budget,
                 "position_sizing_mode": position.position_sizing_mode,
                 "trailing_stop": position.trailing_stop,
+                "target_trailing_armed": position.target_trailing_armed,
+                "target_trailing_target_level": position.target_trailing_target_level,
+                "target_trailing_hard_stop": position.target_trailing_hard_stop,
                 "stop_loss_level": stop_level,
                 "dynamic_stop_management_enabled": True,
                 "rigid_stop_loss_level": position.rigid_stop_level_at_entry,

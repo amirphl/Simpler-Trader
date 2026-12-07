@@ -85,6 +85,7 @@ def _entry_stats() -> dict[str, object]:
         "entries_skipped_excessive_deviation": 0,
         "entries_skipped_unmarketable": 0,
         "entries_skipped_stop_already_breached": 0,
+        "target_trailing_arms": 0,
         "trailing_activations": 0,
         "trailing_updates": 0,
         "total_entry_fees": 0.0,
@@ -837,6 +838,64 @@ class EmaAvwapPullbackStrategyTests(unittest.TestCase):
         self.assertAlmostEqual(position.trailing_stop or 0.0, 97.97)
         self.assertEqual(stats["trailing_activations"], 1)
 
+    def test_trailing_stop_is_a_one_way_ratcheting_protection(self) -> None:
+        strategy = EmaAvwapPullbackStrategy(_config(trailing_gap_pct=1.0))
+
+        long_position = _position()
+        long_position.trailing_active = True
+        long_position.extreme_price = 105.0
+        long_position.trailing_stop = 103.95
+        # A less favourable candidate must not widen the existing long stop.
+        self.assertEqual(
+            strategy._constrain_trailing_stop(long_position, 103.0),  # noqa: SLF001
+            103.95,
+        )
+        # A new high can only tighten it upwards.
+        self.assertAlmostEqual(
+            strategy._constrain_trailing_stop(long_position, 104.94),  # noqa: SLF001
+            104.94,
+        )
+
+        short_position = _position(direction="short")
+        short_position.trailing_active = True
+        short_position.extreme_price = 95.0
+        short_position.trailing_stop = 95.95
+        # A less favourable candidate must not widen the existing short stop.
+        self.assertEqual(
+            strategy._constrain_trailing_stop(short_position, 96.0),  # noqa: SLF001
+            95.95,
+        )
+        # A new low can only tighten it downwards.
+        self.assertAlmostEqual(
+            strategy._constrain_trailing_stop(short_position, 94.94),  # noqa: SLF001
+            94.94,
+        )
+
+    def test_trailing_gap_exits_at_the_first_observed_open(self) -> None:
+        strategy = EmaAvwapPullbackStrategy(_config(exit_band=ExitBand.BAND_2))
+        position = _position(exit_band=ExitBand.BAND_2)
+        position.trailing_active = True
+        position.extreme_price = 103.0
+        position.trailing_stop = 101.97
+
+        decision = strategy._process_position_for_candle(  # noqa: SLF001
+            position=position,
+            candle=_candle(offset=1, open=101.0, high=102.0, low=100.0, close=101.0),
+            candle_index=1,
+            prev_close=103.0,
+            avwap=_avwap(),
+            stats=_entry_stats(),
+            decision_log=[],
+        )
+
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.reason, "Trailing stop")
+        # A gap has no trade at the stop level available to the OHLC model;
+        # execution therefore uses the next observed price, just like a live
+        # market exit after a quote has crossed the stop.
+        self.assertEqual(decision.raw_exit_price, 101.0)
+
     def test_trailing_uses_the_last_closed_avwap_not_forming_target_avwap(self) -> None:
         strategy = EmaAvwapPullbackStrategy(_config(exit_band=ExitBand.BAND_2))
         position = _position(exit_band=ExitBand.BAND_2)
@@ -880,7 +939,7 @@ class EmaAvwapPullbackStrategyTests(unittest.TestCase):
         self.assertEqual(decision.reason, "AVWAP band 1 target")
         self.assertEqual(stats["trailing_activations"], 0)
 
-    def test_close_exit_mode_ignores_intrabar_target_and_exits_on_close_only(self) -> None:
+    def test_positive_threshold_arms_target_trailing_intrabar_even_in_close_mode(self) -> None:
         strategy = EmaAvwapPullbackStrategy(
             _config(
                 entry_mode=EntryMode.LIVE,
@@ -906,24 +965,144 @@ class EmaAvwapPullbackStrategyTests(unittest.TestCase):
         )
 
         self.assertIsNone(decision)
+        self.assertTrue(position.target_trailing_armed)
+        self.assertFalse(position.trailing_active)
+        self.assertEqual(stats["target_trailing_arms"], 1)
 
-        closes_at_target = _candle(
-            offset=2, open=100.0, high=105.0, low=99.0, close=103.0
+    def test_target_touch_arms_hard_stop_then_activates_and_ratchets_long_trail(self) -> None:
+        strategy = EmaAvwapPullbackStrategy(
+            _config(
+                exit_mode=ExitMode.CLOSE,
+                trailing_activation_threshold_pct=2.0,
+                trailing_gap_pct=1.0,
+            )
         )
+        position = _position()
+        target_avwap = replace(_avwap(), upper1=100.0)
+        stats = _entry_stats()
+
         decision = strategy._process_position_for_candle(  # noqa: SLF001
             position=position,
-            candle=closes_at_target,
-            candle_index=2,
-            prev_close=101.0,
-            avwap=_avwap(),
+            candle=_candle(offset=1, open=99.0, high=103.0, low=99.0, close=103.0),
+            candle_index=1,
+            prev_close=99.0,
+            avwap=target_avwap,
             stats=stats,
             decision_log=[],
+            path_override=(99.0, 100.0, 102.0, 103.0),
+        )
+
+        self.assertIsNone(decision)
+        self.assertTrue(position.target_trailing_armed)
+        self.assertAlmostEqual(position.target_trailing_hard_stop or 0.0, 99.0)
+        self.assertAlmostEqual(position.target_trailing_activation_level or 0.0, 102.0)
+        self.assertTrue(position.trailing_active)
+        self.assertAlmostEqual(position.extreme_price or 0.0, 103.0)
+        self.assertAlmostEqual(position.trailing_stop or 0.0, 101.97)
+        self.assertEqual(stats["target_trailing_arms"], 1)
+        self.assertEqual(stats["trailing_activations"], 1)
+        self.assertEqual(stats["trailing_updates"], 1)
+
+        trailing_exit = strategy._process_position_for_candle(  # noqa: SLF001
+            position=position,
+            candle=_candle(offset=2, open=103.0, high=103.0, low=101.0, close=101.0),
+            candle_index=2,
+            prev_close=103.0,
+            avwap=target_avwap,
+            stats=stats,
+            decision_log=[],
+            path_override=(103.0, 101.97),
+        )
+
+        self.assertIsNotNone(trailing_exit)
+        assert trailing_exit is not None
+        self.assertEqual(trailing_exit.reason, "Trailing stop")
+        self.assertAlmostEqual(trailing_exit.raw_exit_price, 101.97)
+
+    def test_target_hard_stop_exits_when_price_reverses_before_activation(self) -> None:
+        strategy = EmaAvwapPullbackStrategy(
+            _config(
+                trailing_activation_threshold_pct=2.0,
+                trailing_gap_pct=1.0,
+            )
+        )
+        position = _position()
+        target_avwap = replace(_avwap(), upper1=100.0)
+
+        decision = strategy._process_position_for_candle(  # noqa: SLF001
+            position=position,
+            candle=_candle(offset=1, open=100.0, high=100.0, low=99.0, close=99.0),
+            candle_index=1,
+            prev_close=100.0,
+            avwap=target_avwap,
+            stats=_entry_stats(),
+            decision_log=[],
+            path_override=(100.0, 99.0),
         )
 
         self.assertIsNotNone(decision)
         assert decision is not None
-        self.assertEqual(decision.reason, "AVWAP band 1 target on candle close")
-        self.assertEqual(decision.raw_exit_price, 103.0)
+        self.assertEqual(decision.reason, "Target hard stop")
+        self.assertEqual(decision.raw_exit_price, 99.0)
+        self.assertFalse(position.trailing_active)
+
+    def test_target_trailing_uses_the_selected_band_for_short_positions(self) -> None:
+        strategy = EmaAvwapPullbackStrategy(
+            _config(
+                exit_band=ExitBand.BAND_2,
+                trailing_activation_threshold_pct=2.0,
+                trailing_gap_pct=1.0,
+            )
+        )
+        position = _position(direction="short", exit_band=ExitBand.BAND_2)
+        target_avwap = replace(_avwap(), lower2=100.0)
+
+        decision = strategy._process_position_for_candle(  # noqa: SLF001
+            position=position,
+            candle=_candle(offset=1, open=101.0, high=101.0, low=97.0, close=97.0),
+            candle_index=1,
+            prev_close=101.0,
+            avwap=target_avwap,
+            stats=_entry_stats(),
+            decision_log=[],
+            path_override=(101.0, 100.0, 98.0, 97.0),
+        )
+
+        self.assertIsNone(decision)
+        self.assertTrue(position.target_trailing_armed)
+        self.assertAlmostEqual(position.target_trailing_hard_stop or 0.0, 101.0)
+        self.assertAlmostEqual(position.target_trailing_activation_level or 0.0, 98.0)
+        self.assertTrue(position.trailing_active)
+        self.assertAlmostEqual(position.trailing_stop or 0.0, 97.97)
+
+    def test_zero_gap_target_hard_stop_closes_on_target_touch(self) -> None:
+        strategy = EmaAvwapPullbackStrategy(
+            _config(
+                trailing_activation_threshold_pct=2.0,
+                trailing_gap_pct=0.0,
+            )
+        )
+        position = _position()
+        stats = _entry_stats()
+
+        decision = strategy._process_position_for_candle(  # noqa: SLF001
+            position=position,
+            candle=_candle(offset=1, open=99.0, high=100.0, low=99.0, close=100.0),
+            candle_index=1,
+            prev_close=99.0,
+            avwap=replace(_avwap(), upper1=100.0),
+            stats=stats,
+            decision_log=[],
+            path_override=(99.0, 100.0),
+        )
+
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.reason, "Target hard stop")
+        self.assertEqual(decision.raw_exit_price, 100.0)
+        self.assertTrue(position.target_trailing_armed)
+        self.assertFalse(position.trailing_active)
+        self.assertEqual(stats["target_trailing_arms"], 1)
 
     def test_zero_gap_trailing_closes_on_its_activation_price(self) -> None:
         strategy = EmaAvwapPullbackStrategy(
