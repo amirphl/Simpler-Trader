@@ -11,17 +11,12 @@ indicator(
 // INPUTS
 //=============================================================================
 directionWindow = input.int(3, "Initial direction window", minval = 1)
-huntModeInput = input.string(
-     "wick",
-     "Hunt mode",
-     options = ["wick", "close"]
-     )
 minSwingPct = input.float(
      0.0,
      "Minimum swing percent",
      step = 0.01,
      minval = 0.0,
-     tooltip = "If > 0, discard BOSes whose |bosLevel - chochLevel| / mid * 100 is below this threshold."
+     tooltip = "Uses the absolute midpoint of the BoS and CHoCH levels. Missing levels and a zero midpoint are rejected."
      )
 includePullbackInBosLevel = input.bool(
      true,
@@ -39,13 +34,13 @@ markerOffsetTicks = input.int(
      minval = 0
      )
 markerWidth = input.int(
-     2,
+     4,
      "BOS line width",
      minval = 1,
      maxval = 5
      )
 chochMarkerWidth = input.int(
-     3,
+     2,
      "CHoCH marker width",
      minval = 1,
      maxval = 5
@@ -62,10 +57,11 @@ showDebug = input.bool(false, "Show debug values in Data Window")
 // Pivot detector inputs. These mirror Pivot_Detection.pine so this BoS/CHoCH
 // script exposes the current bullish-pivot state machine alongside structure.
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt")
-sameCandleRule = input.string("Low wins", "If high and low are hunted on same candle", options = ["Low wins", "High wins"])
 aliveColor = input.color(color.lime, "Alive pivot color")
 deadColor = input.color(color.red, "Dead pivot color")
-offsetTicks = input.int(10, "Icon offset ticks", minval = 0)
+// Keep combined-detector pivot icons outside the standalone pivot detector's
+// default lane when both indicators are added to the same chart.
+offsetTicks = input.int(18, "Icon offset ticks", minval = 0, tooltip = "Vertical marker lane for this combined detector.")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"])
 
 iconSize = iconSizeInput == "Small" ? size.small : iconSizeInput == "Normal" ? size.normal : iconSizeInput == "Huge" ? size.huge : size.large
@@ -193,19 +189,19 @@ f_offsetFromAbsIndex(int absIndex) =>
 
 f_highAt(int absIndex) =>
     int off = f_offsetFromAbsIndex(absIndex)
-    off >= 0 ? high[off] : na
+    off >= 0 and off <= bar_index and off <= 5000 ? high[off] : na
 
 f_lowAt(int absIndex) =>
     int off = f_offsetFromAbsIndex(absIndex)
-    off >= 0 ? low[off] : na
+    off >= 0 and off <= bar_index and off <= 5000 ? low[off] : na
 
 f_openAt(int absIndex) =>
     int off = f_offsetFromAbsIndex(absIndex)
-    off >= 0 ? open[off] : na
+    off >= 0 and off <= bar_index and off <= 5000 ? open[off] : na
 
 f_closeAt(int absIndex) =>
     int off = f_offsetFromAbsIndex(absIndex)
-    off >= 0 ? close[off] : na
+    off >= 0 and off <= bar_index and off <= 5000 ? close[off] : na
 
 f_isBullAt(int absIndex) =>
     float o = f_openAt(absIndex)
@@ -232,27 +228,23 @@ f_isResume(int dir, bool isBull, bool isBear) =>
 f_extremeValue(int dir, int absIndex) =>
     dir == DIR_UP ? f_highAt(absIndex) : f_lowAt(absIndex)
 
-f_bosHunted(int dir, float level, string huntMode) =>
+f_bosHunted(int dir, float level) =>
     if dir == DIR_UP
-        float v = huntMode == "wick" ? high : close
-        v >= level
+        high >= level
     else
-        float v = huntMode == "wick" ? low : close
-        v <= level
+        low <= level
 
-f_chochHunted(int dir, float level, string huntMode) =>
+f_chochHunted(int dir, float level) =>
     if dir == DIR_UP
-        float v = huntMode == "wick" ? low : close
-        v <= level
+        low <= level
     else
-        float v = huntMode == "wick" ? high : close
-        v >= level
+        high >= level
 
-f_newChochLevel(int dir, string huntMode) =>
+f_newChochLevel(int dir) =>
     if dir == DIR_UP
-        huntMode == "wick" ? low : close
+        low
     else
-        huntMode == "wick" ? high : close
+        high
 
 //=============================================================================
 // RANGE HELPERS
@@ -264,7 +256,7 @@ f_rangeCounterTrendExtreme(int dir, int startIdx, int endIdx) =>
     int outIdx = na
     if startIdx <= endIdx
         outLevel := dir == DIR_UP ? f_lowAt(startIdx) : f_highAt(startIdx)
-        outIdx := startIdx
+        outIdx := not na(outLevel) ? startIdx : na
         // FIX: only loop when there is more than one bar in [startIdx, endIdx].
         // Previously this ran unconditionally whenever startIdx <= endIdx, and
         // Pine's `for a to b` always executes at least once even when a > b
@@ -275,13 +267,13 @@ f_rangeCounterTrendExtreme(int dir, int startIdx, int endIdx) =>
             if dir == DIR_UP
                 for j = startIdx + 1 to endIdx
                     float candidate = f_lowAt(j)
-                    if not na(candidate) and candidate < outLevel
+                    if not na(candidate) and (na(outLevel) or candidate < outLevel)
                         outLevel := candidate
                         outIdx := j
             else
                 for j = startIdx + 1 to endIdx
                     float candidate = f_highAt(j)
-                    if not na(candidate) and candidate > outLevel
+                    if not na(candidate) and (na(outLevel) or candidate > outLevel)
                         outLevel := candidate
                         outIdx := j
     [outLevel, outIdx]
@@ -291,13 +283,20 @@ f_rangeCounterTrendExtreme(int dir, int startIdx, int endIdx) =>
 f_initialChoch(int dir, int startIdx, int huntIdx) =>
     f_rangeCounterTrendExtreme(dir, startIdx, huntIdx - 1)
 
+f_bosSwingPasses(float bosLevel, float chochLevel) =>
+    bool passes = not na(bosLevel) and not na(chochLevel)
+    if passes and minSwingPct > 0.0
+        float midpoint = math.abs((bosLevel + chochLevel) / 2.0)
+        passes := midpoint > 0.0 and math.abs(bosLevel - chochLevel) / midpoint * 100.0 >= minSwingPct
+    passes
+
 //=============================================================================
 // VISUAL HELPERS
 //=============================================================================
 f_drawMarkerLine(int absIndex, color clr, string sty, bool isBullish) =>
     if absIndex >= 0 and absIndex <= bar_index
         int off = f_offsetFromAbsIndex(absIndex)
-        if off >= 0 and off <= bar_index
+        if off >= 0 and off <= bar_index and off <= 5000
             float y = isBullish ? high[off] + syminfo.mintick * markerOffsetTicks : low[off] - syminfo.mintick * markerOffsetTicks
             line.new(
                  x1 = absIndex,
@@ -329,7 +328,7 @@ f_drawIndependentChochLine(int absIndex, bool isBullish, int endIndex) =>
     line drawing = na
     if absIndex >= 0 and absIndex <= endIndex and endIndex <= bar_index
         int off = f_offsetFromAbsIndex(absIndex)
-        if off >= 0 and off <= bar_index
+        if off >= 0 and off <= bar_index and off <= 5000
             float y = isBullish ? high[off] + syminfo.mintick * markerOffsetTicks : low[off] - syminfo.mintick * markerOffsetTicks
             drawing := line.new(
                  x1 = absIndex,
@@ -339,7 +338,9 @@ f_drawIndependentChochLine(int absIndex, bool isBullish, int endIndex) =>
                  xloc = xloc.bar_index,
                  extend = extend.none,
                  color = independentChochColor,
-                 style = line.style_solid,
+                 // iCHoCH is a long-lived structural range. A dotted, thin
+                 // stroke remains readable when it crosses the thicker BOS.
+                 style = line.style_dotted,
                  width = chochMarkerWidth
                  )
     drawing
@@ -347,6 +348,18 @@ f_drawIndependentChochLine(int absIndex, bool isBullish, int endIndex) =>
 f_clearIntArray(array<int> arr) =>
     while array.size(arr) > 0
         array.pop(arr)
+
+// A newer confirmed BoS supersedes the older active BoS. Retire its CHoCH
+// track so only the current BoS can reverse the current structure.
+f_deactivateActiveBosTracks() =>
+    if array.size(activeBosIds) > 0
+        for activeIdPos = 0 to array.size(activeBosIds) - 1
+            int bosId = array.get(activeBosIds, activeIdPos)
+            if bosId >= 0 and bosId < array.size(chochTracks)
+                ChochTrack track = array.get(chochTracks, bosId)
+                track.active := false
+                array.set(chochTracks, bosId, track)
+    f_clearIntArray(activeBosIds)
 
 //=============================================================================
 // PIVOT HELPERS
@@ -409,7 +422,7 @@ if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
         inferred := DIR_DOWN
     else
         inferred := DIR_UP
-        for absIdx = effective - 1 to 0
+        for absIdx = 0 to effective - 1
             int s = f_sideAt(absIdx)
             if s > 0
                 inferred := DIR_UP
@@ -442,8 +455,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             int bosId = array.get(activeBosIds, k)
             if bosId >= 0 and bosId < array.size(chochTracks)
                 ChochTrack tr = array.get(chochTracks, bosId)
-                if tr.active and f_chochHunted(direction, tr.level, huntModeInput)
-                    float newLevel = f_newChochLevel(direction, huntModeInput)
+                if tr.active and f_chochHunted(direction, tr.level)
+                    float newLevel = f_newChochLevel(direction)
                     if na(tr.firstHuntCandleIndex)
                         tr.firstHuntCandleIndex := bar_index
                     tr.level := newLevel
@@ -494,7 +507,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             direction := newDirection
             directionSinceIndex := bar_index
             dbgDirection := direction
-            f_clearIntArray(activeBosIds)
+            f_deactivateActiveBosTracks()
             phase := PHASE_WAIT_PULLBACK
             formingStartIndex := na
             formingLevel := na
@@ -503,14 +516,14 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             hasPotentialBos := false
             independentChochBeforePotentialBosDrawing := na
             independentChochBeforePotentialBosStartIndex := na
-            anchorIndex := bar_index + 1
+            anchorIndex := bar_index
             reversedNow := true
 
     //-------------------------------------------------------------------------
     // STEP A2: independent CHoCH cascade.
     //-------------------------------------------------------------------------
     if not reversedNow and hasIndependentChoch and f_isOpposite(direction, isBull, isBear)
-        if f_chochHunted(direction, independentChochLevel, huntModeInput)
+        if f_chochHunted(direction, independentChochLevel)
             int newDirection = direction == DIR_UP ? DIR_DOWN : DIR_UP
             // FIX: same tuple-reassignment bug as STEP A1, corrected the same way
             // (bare names only — no type keywords inside the brackets).
@@ -545,7 +558,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             hasPotentialBos := false
             independentChochBeforePotentialBosDrawing := na
             independentChochBeforePotentialBosStartIndex := na
-            anchorIndex := bar_index + 1
+            anchorIndex := bar_index
             reversedNow := true
 
     //-------------------------------------------------------------------------
@@ -561,11 +574,10 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 int endScan = includePullbackInBosLevel ? bar_index : bar_index - 1
                 // With an exclusive section boundary, the first eligible
                 // pullback has no preceding eligible candle when it is
-                // excluded from the scan. Use that pullback as the minimal
-                // seed rather than falling back to the boundary candle.
+                // excluded from the scan. Retain the structural boundary as
+                // the seed because its wick remains eligible for the next BoS.
                 if endScan < startScan
-                    startScan := bar_index
-                    endScan := bar_index
+                    endScan := startScan
                 float lvl = f_extremeValue(direction, startScan)
                 int lvlIdx = startScan
                 // Guard the loop because Pine's `for a to b` also runs when
@@ -587,6 +599,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 formingCompleteIndex := na
                 potentialBos := BosRec.new(index = -1, direction = direction, anchorIndex = anchorIndex, startIndex = formingStartIndex, level = formingLevel, levelLastUpdatedIndex = formingLevelLastUpdatedIndex, completeIndex = na, huntIndex = na, state = BOS_FORMING, hunted = false)
                 hasPotentialBos := true
+                // Retain the previous CHoCH track solely for reversal checks.
                 // A BoS start is the next iCHoCH section boundary. Retain
                 // the drawing while the potential BoS level-origin can move.
                 if not na(activeIndependentChochDrawing)
@@ -612,20 +625,16 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                     potentialBos.completeIndex := formingCompleteIndex
                     potentialBos.state := BOS_COMPLETE
                 phase := PHASE_AWAIT_HUNT
-                if f_bosHunted(direction, formingLevel, huntModeInput)
+                if f_bosHunted(direction, formingLevel)
                     // FIX: bare names in tuple destructuring, no type keywords.
                     [chochLevel, chochIdx] = f_initialChoch(
                          direction,
                          formingLevelLastUpdatedIndex,
                          bar_index
                          )
-                    bool passFilter = true
-                    if minSwingPct > 0.0
-                        float swing = math.abs(formingLevel - chochLevel)
-                        float mid = (formingLevel + chochLevel) / 2.0
-                        if mid > 0.0 and swing / mid * 100.0 < minSwingPct
-                            passFilter := false
+                    bool passFilter = f_bosSwingPasses(formingLevel, chochLevel)
                     if passFilter
+                        f_deactivateActiveBosTracks()
                         // Promote the live potential section rather than
                         // creating the record only after confirmation.
                         BosRec bos = potentialBos
@@ -671,7 +680,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                     formingLevel := na
                     formingLevelLastUpdatedIndex := na
                     formingCompleteIndex := na
-                    anchorIndex := bar_index + 1
+                    anchorIndex := bar_index
             else if f_isOpposite(direction, isBull, isBear)
                 float candidate = direction == DIR_UP ? high : low
                 if direction == DIR_UP
@@ -697,20 +706,16 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
         // AWAIT_HUNT
         //=====================================================================
         else if phase == PHASE_AWAIT_HUNT
-            if f_bosHunted(direction, formingLevel, huntModeInput)
+            if f_bosHunted(direction, formingLevel)
                 // FIX: bare names in tuple destructuring, no type keywords.
                 [chochLevel, chochIdx] = f_initialChoch(
                      direction,
                      formingLevelLastUpdatedIndex,
                      bar_index
                      )
-                bool passFilter = true
-                if minSwingPct > 0.0
-                    float swing = math.abs(formingLevel - chochLevel)
-                    float mid = (formingLevel + chochLevel) / 2.0
-                    if mid > 0.0 and swing / mid * 100.0 < minSwingPct
-                        passFilter := false
+                bool passFilter = f_bosSwingPasses(formingLevel, chochLevel)
                 if passFilter
+                    f_deactivateActiveBosTracks()
                     // Promote the live potential section rather than creating
                     // the record only after confirmation.
                     BosRec bos = potentialBos
@@ -756,7 +761,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 formingLevel := na
                 formingLevelLastUpdatedIndex := na
                 formingCompleteIndex := na
-                anchorIndex := bar_index + 1
+                anchorIndex := bar_index
 
 // An open iCHoCH visually covers its complete live section. Its endpoint is
 // frozen above when the following BoS or iCHoCH obtains a start candle.
@@ -812,7 +817,7 @@ if barstate.isconfirmed
                     bool highHunted = f_pivotHighHunted(high, p.maxHigh)
                     bool lowHunted = f_pivotLowHunted(low, p.minLow)
                     if highHunted and lowHunted
-                        if sameCandleRule == "High wins"
+                        if red
                             confirm := true
                         else
                             invalidate := true
