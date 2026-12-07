@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Local Pine Chart</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #10141c;
+      color: #e5e7eb;
+      font: 14px system-ui, sans-serif;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px;
+      border-bottom: 1px solid #303747;
+    }
+    input, select, button {
+      padding: 8px;
+      background: #202838;
+      color: inherit;
+      border: 1px solid #43516b;
+      border-radius: 5px;
+    }
+    button { cursor: pointer; }
+    button:disabled { opacity: .5; cursor: wait; }
+    main {
+      display: grid;
+      grid-template-columns: 350px 1fr;
+      height: calc(100vh - 70px);
+      min-height: 500px;
+    }
+    aside {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      border-right: 1px solid #303747;
+      min-height: 0;
+    }
+    textarea {
+      flex: 1;
+      min-height: 250px;
+      resize: none;
+      padding: 12px;
+      background: #141b27;
+      color: #e5e7eb;
+      border: 1px solid #43516b;
+      font: 13px/1.6 monospace;
+      white-space: pre;
+      tab-size: 4;
+    }
+    #chart { min-width: 0; height: 100%; }
+    #status { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<header>
+  <strong>Local Pine Chart</strong>
+  <label>Symbol <input id="symbol" value="BTCUSDT" size="12"></label>
+  <label>Timeframe
+    <select id="timeframe">
+      <option value="5m">5 minutes</option>
+      <option value="15m">15 minutes</option>
+      <option value="1h" selected>1 hour</option>
+      <option value="4h">4 hours</option>
+      <option value="1d">1 day</option>
+    </select>
+  </label>
+  <label>Script
+    <select id="script">
+      <option value="Bullish_Pivot_Detection.pine">Bullish Pivot Detection</option>
+      <option value="Bearish_Pivot_Detection.pine">Bearish Pivot Detection</option>
+      <option value="Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine">Bullish Pivot + BoS/CHoCH</option>
+      <option value="Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine">Bearish Pivot + BoS/CHoCH</option>
+      <option value="BoS_CHoCH_Detector.pine">Standalone BoS/CHoCH</option>
+      <option value="Bullish_Liquidity_Lines_v2.pine">Bullish Liquidity Lines v2</option>
+      <option value="Bullish_Scenarios_T2.pine" selected>Type 2 Bullish Scenarios</option>
+    </select>
+  </label>
+  <button id="load">Load chart</button>
+</header>
+
+<main>
+  <aside>
+    <strong>Pine Script</strong>
+    <textarea id="source" spellcheck="false" placeholder="Select a script to load it here."></textarea>
+    <button id="run" disabled>Run script</button>
+    <div id="status">Loading libraries…</div>
+  </aside>
+  <div id="chart"></div>
+</main>
+
+<script src="./node_modules/@luxalgo/vela/dist/vela.global.js"></script>
+<script src="./node_modules/@luxalgo/vela-pinets/dist/vela-pinets.global.js"></script>
+
+<script>
+  const source = document.getElementById("source");
+  const status = document.getElementById("status");
+  const runButton = document.getElementById("run");
+  const scriptSelect = document.getElementById("script");
+  let chart;
+  let indicator;
+  let generation = 0;
+  let scriptGeneration = 0;
+  let chartReady = false;
+  let scriptReady = false;
+
+  function updateRunButton() {
+    runButton.disabled = !chartReady || !scriptReady;
+  }
+
+  function showError(error) {
+    status.textContent = "Error: " + (error?.message || String(error));
+  }
+
+  async function loadChart() {
+    const current = ++generation;
+    chartReady = false;
+    updateRunButton();
+    status.textContent = "Loading Binance candles…";
+    indicator = null;
+
+    try {
+      if (!window.Vela || !window.VelaPinets) {
+        throw new Error(
+          "Browser bundles did not load. Check their filenames in node_modules."
+        );
+      }
+
+      if (chart) chart.destroy();
+      document.getElementById("chart").replaceChildren();
+
+      chart = new Vela.Vela("#chart", {
+        symbol: "binance:" +
+          document.getElementById("symbol").value.trim().toUpperCase(),
+        timeframe: document.getElementById("timeframe").value,
+        bars: 1000,
+        live: true,
+        theme: "dark"
+      });
+
+      chart.registerEngine(
+        "pine",
+        new VelaPinets.PineWorkerEngine()
+      );
+
+      chart.data.registerProvider(
+        "binance",
+        new Vela.BinanceProvider()
+      );
+
+      await chart.ready();
+      if (current !== generation) return;
+
+      chartReady = true;
+      updateRunButton();
+      status.textContent = scriptReady
+        ? "Chart ready. Click Run script."
+        : "Chart ready. Loading selected script…";
+    } catch (error) {
+      if (current === generation) showError(error);
+    }
+  }
+
+  async function loadSelectedScript() {
+    const current = ++scriptGeneration;
+    scriptReady = false;
+    updateRunButton();
+    status.textContent = "Loading selected Pine script…";
+
+    // Selecting another file stops the current indicator immediately. The
+    // next click on Run starts only the newly selected script.
+    if (indicator) {
+      indicator.remove();
+      indicator = null;
+    }
+
+    try {
+      const response = await fetch(`./${scriptSelect.value}`);
+      if (!response.ok) {
+        throw new Error(`Could not load ${scriptSelect.value} (${response.status})`);
+      }
+      const script = await response.text();
+      if (current !== scriptGeneration) return;
+
+      source.value = script;
+      scriptReady = true;
+      updateRunButton();
+      status.textContent = chartReady
+        ? "Script loaded. Click Run script."
+        : "Script loaded. Loading chart…";
+    } catch (error) {
+      if (current === scriptGeneration) showError(error);
+    }
+  }
+
+  runButton.onclick = () => {
+    try {
+      if (!chartReady || !source.value.trim()) return;
+      if (indicator) indicator.remove();
+
+      status.textContent = "Running script…";
+      const currentIndicator = chart.addIndicator(source.value);
+      indicator = currentIndicator;
+
+      currentIndicator.on("ready", () => {
+        if (indicator === currentIndicator) {
+          status.textContent = "Script running. Inspect the chart.";
+        }
+      });
+
+      currentIndicator.on("error", ({ error }) => {
+        if (indicator === currentIndicator) {
+          showError(error);
+        }
+      });
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  document.getElementById("load").onclick = loadChart;
+  scriptSelect.onchange = loadSelectedScript;
+  loadChart();
+  loadSelectedScript();
+</script>
+</body>
+</html>
