@@ -1,51 +1,59 @@
 //@version=6
-indicator("Bullish Liquidity Lines — Level 1 v2", overlay = true, max_lines_count = 500, max_labels_count = 500)
+indicator("Bullish Liquidity Lines — Levels 1 & 2", overlay = true, max_lines_count = 500, max_labels_count = 500)
 
-// Level 1 matches eligible bullish pivots inside every BoS or independent
-// CHoCH (iCHoCH) section. A potential BoS opens at the same level origin as a
-// confirmed BoS, while an iCHoCH opens at its structural candle and remains
-// open until the next section starts. Level 1 v2 records the complete
-// historical union of liquidity lines formed only by pivots inside the same
-// section after their required high sweep. A line is never removed once final.
+// Level 1 matches eligible bullish pivots inside a section; Level 2 matches
+// representatives across sections. A potential BoS opens at its level origin,
+// while an iCHoCH opens at its structural candle and remains open until the
+// next section starts. Level 1 rebuilds the newest open section; Level 2
+// rematches when its representative membership changes.
 
 //=============================================================================
 // INPUTS
 //=============================================================================
 
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt", group = "Pivot detection")
-sameCandleRule = input.string("Low wins", "If high and low are hunted on same candle", options = ["Low wins", "High wins"], group = "Pivot detection")
 showPivotMarkers = input.bool(false, "Show pivot markers", group = "Pivot detection")
 aliveColor = input.color(color.lime, "Alive pivot color", group = "Pivot detection")
 deadColor = input.color(color.red, "Dead pivot color", group = "Pivot detection")
-offsetTicks = input.int(10, "Icon offset ticks", minval = 0, group = "Pivot detection")
+// The liquidity overlay is normally used beside the standalone pivot and
+// structure indicators, so it owns the outermost bullish-marker lane.
+offsetTicks = input.int(24, "Icon offset ticks", minval = 0, tooltip = "Vertical pivot-marker lane for this overlay; defaults outside the other Pine scripts' lanes.", group = "Pivot detection")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"], group = "Pivot detection")
 iconSize = iconSizeInput == "Small" ? size.small : iconSizeInput == "Normal" ? size.normal : iconSizeInput == "Huge" ? size.huge : size.large
 
 directionWindow = input.int(3, "Initial direction window", minval = 1, group = "BoS sections")
-huntModeInput = input.string("wick", "Hunt mode", options = ["wick", "close"], group = "BoS sections")
-minSwingPct = input.float(0.0, "Minimum swing percent", step = 0.01, minval = 0.0, group = "BoS sections")
+minSwingPct = input.float(0.0, "Minimum swing percent", step = 0.01, minval = 0.0, tooltip = "Uses the absolute midpoint of the BoS and CHoCH levels. Missing levels and a zero midpoint are rejected.", group = "BoS sections")
+ambiguousLiquidityOutcome = input.string("Remove line", "When sweep high and older-pivot low occur on one candle", options = ["Remove line", "Use candle direction"], tooltip = "OHLC cannot reveal intrabar event order. Remove line is conservative; candle direction uses the historical bullish-low-first/bearish-high-first approximation.", group = "Liquidity line arbitration")
 includePullbackInBosLevel = input.bool(true, "Include first pullback candle in BoS level scan", group = "BoS sections")
 chochMarkerLengthBars = input.int(1, "CHoCH marker length (bars)", minval = 1, maxval = 10, group = "BoS sections")
 markerOffsetTicks = input.int(6, "Marker vertical offset (ticks)", minval = 0, group = "BoS sections")
-markerWidth = input.int(2, "BOS line width", minval = 1, maxval = 5, group = "BoS sections")
-chochMarkerWidth = input.int(3, "CHoCH marker width", minval = 1, maxval = 5, group = "BoS sections")
-bullBosColor = input.color(color.lime, "Bullish BOS color", group = "BoS sections")
-bearBosColor = input.color(color.red, "Bearish BOS color", group = "BoS sections")
+// Structural lines are deliberately wider. Liquidity lines are created later
+// and default thinner, so the latter remain visible above an overlap.
+markerWidth = input.int(4, "BOS line width", minval = 1, maxval = 5, group = "BoS sections")
+chochMarkerWidth = input.int(2, "CHoCH marker width", minval = 1, maxval = 5, group = "BoS sections")
+// Semi-transparent structural strokes form the background layer when this
+// richer overlay is combined with a standalone structure detector.
+bullBosColor = input.color(color.new(color.lime, 25), "Bullish BOS color", group = "BoS sections")
+bearBosColor = input.color(color.new(color.red, 25), "Bearish BOS color", group = "BoS sections")
 bearChochColor = input.color(color.yellow, "Bearish CHoCH color", group = "BoS sections")
 bullChochColor = input.color(color.blue, "Bullish CHoCH color", group = "BoS sections")
-color independentChochColor = color.purple
+color independentChochColor = color.new(color.purple, 20)
 
-showLiquidityLines = input.bool(true, "Show bullish liquidity lines", group = "Liquidity lines")
-liquidityLineWidth = input.int(2, "Line width", minval = 1, maxval = 5, group = "Liquidity lines")
-historicalLineColor = input.color(color.aqua, "Historical line color", group = "Liquidity lines")
-formingLineColor = input.color(color.orange, "Forming line color", group = "Liquidity lines")
-includePivotCandlesInSweepHigh = input.bool(false, "Include pivot candles in sweep high", group = "Liquidity lines")
+showLevel1LiquidityLines = input.bool(true, "Show Level 1 bullish liquidity lines", group = "Level 1 liquidity lines")
+level1LiquidityLineWidth = input.int(3, "Line width", minval = 1, maxval = 5, group = "Level 1 liquidity lines")
+level1HistoricalLineColor = input.color(color.new(color.aqua, 25), "Confirmed line color", group = "Level 1 liquidity lines")
+level1FormingLineColor = input.color(color.new(color.orange, 25), "Pending/forming line color", group = "Level 1 liquidity lines")
+level1LineLabelColor = input.color(color.aqua, "ID label color", group = "Level 1 liquidity lines")
+showLevel2LiquidityLines = input.bool(true, "Show Level 2 bullish liquidity lines", group = "Level 2 liquidity lines")
+level2LiquidityLineWidth = input.int(1, "Line width", minval = 1, maxval = 5, group = "Level 2 liquidity lines")
+level2HistoricalLineColor = input.color(color.fuchsia, "Confirmed line color", group = "Level 2 liquidity lines")
+level2FormingLineColor = input.color(color.yellow, "Pending/forming line color", group = "Level 2 liquidity lines")
+level2LineLabelColor = input.color(color.fuchsia, "ID label color", group = "Level 2 liquidity lines")
 
 showBullishScenarios = input.bool(true, "Show bullish scenarios", group = "Bullish scenarios")
-includeFirstGreenInScenarioFailure = input.bool(false, "Include first green candle in failure check", group = "Bullish scenarios")
 scenarioPendingColor = input.color(color.orange, "Pending scenario color", group = "Bullish scenarios")
 scenarioConfirmedColor = input.color(color.lime, "Confirmed scenario color", group = "Bullish scenarios")
-scenarioFailedColor = input.color(color.red, "Failed scenario color", group = "Bullish scenarios")
+scenarioRejectedColor = input.color(color.red, "Rejected scenario color", group = "Bullish scenarios")
 showDebug = input.bool(false, "Show debug values in Data Window", group = "Debug")
 
 //=============================================================================
@@ -68,6 +76,13 @@ int PHASE_AWAIT_HUNT = 2
 int BOS_FORMING = 0
 int BOS_COMPLETE = 1
 int BOS_CONFIRMED = 2
+int SCENARIO_WAIT_RED = 0
+int SCENARIO_RED_RUN = 1
+int SCENARIO_GREEN_RUN = 2
+int SCENARIO_AWAIT_PIVOT = 3
+int FORMING_LINE_PENDING = 0
+int FORMING_LINE_CONFIRMED = 1
+int FORMING_LINE_REMOVED = 2
 
 type Pivot
     int createdBar
@@ -121,6 +136,11 @@ type LiquiditySection
     bool confirmedBos
     line independentChochDrawing
     bool liquidityDirty
+    // Active sections are recomputed on every completed candle. Once a
+    // section closes, its final reconstructed output is sealed permanently.
+    bool liquidityFinalized
+    int representativePivotId
+    bool representativeDirty
 
 // Immutable identity includes the candidate IDs and the pivot candles. A
 // pending candidate can move its running-low to a new candle, which represents
@@ -128,24 +148,32 @@ type LiquiditySection
 type HistoricalLiquidityLine
     int sequenceNumber
     string key
+    int sectionId
     int olderPivotId
     int newerPivotId
     int olderPivotBar
     int newerPivotBar
     float level
+    float newerPivotLevel
     line drawing
+    label idLabel
 
 // A valid pair remains forming until price sweeps the selected highest high.
 // Its identity and prices are frozen so later pivot lifecycle changes cannot
 // alter the pair that was pending at the time it qualified.
 type FormingLiquidityLine
     string key
+    int sectionId
     int olderPivotId
     int newerPivotId
     int olderPivotBar
     int newerPivotBar
     float level
+    float newerPivotLevel
     float sweepHigh
+    // Historical bars through this absolute index have already been checked.
+    // Pending lines only need to inspect the next confirmed candle.
+    int lastEvaluatedBar
     line drawing
 
 type BearishPivot
@@ -163,10 +191,14 @@ type BearishPivot
 type BullishScenario
     int sequenceNumber
     string sourceLineKey
+    int sourceLineSequenceNumber
+    int sourceLevel
     float liquidityLevel
     int sweepBar
-    float redSequenceLow
-    bool redSequenceActive
+    float sequenceLow
+    int phase
+    int pivotTriggerBar
+    int linkedPivotId
     int state
     int targetPivotId
     float targetPivotHigh
@@ -197,11 +229,19 @@ var int activeIndependentChochSectionId = na
 // A potential BoS can improve its level-origin while it forms. Retain the
 // preceding iCHoCH ID so its exclusive endpoint follows that final start bar.
 var int independentChochBeforePotentialBosSectionId = na
-// Pine has no set type, so this map is the authoritative set of historical
-// line keys. Its value is the one-based creation sequence number.
+// A line key keeps its assigned numeric ID even if its active section is
+// rebuilt and the line temporarily disappears. It is an ID registry, not an
+// active-line registry.
 var map<string, int> historicalLineSequenceByKey = map.new<string, int>()
 var array<HistoricalLiquidityLine> historicalLiquidityLines = array.new<HistoricalLiquidityLine>()
 var array<FormingLiquidityLine> formingLiquidityLines = array.new<FormingLiquidityLine>()
+// Level 2 has an independent line registry, IDs, drawing colors, and labels.
+// Its pairs connect one representative pivot from each structural section.
+var map<string, int> level2LineSequenceByKey = map.new<string, int>()
+var array<HistoricalLiquidityLine> level2HistoricalLiquidityLines = array.new<HistoricalLiquidityLine>()
+var array<FormingLiquidityLine> level2FormingLiquidityLines = array.new<FormingLiquidityLine>()
+var map<int, int> level2LineLabelStackCountsByBar = map.new<int, int>()
+var array<int> nextLevel2LineSequenceRef = array.new_int(1, 1)
 var array<BearishPivot> bearishCandidates = array.new<BearishPivot>()
 var array<int> pendingBearishPivotIds = array.new_int()
 var array<int> aliveBearishPivotIds = array.new_int()
@@ -212,8 +252,14 @@ var float bearGreenMin = na
 var float bearPrecedingRedMin = na
 var map<string, int> scenarioSequenceBySourceLineKey = map.new<string, int>()
 var array<BullishScenario> bullishScenarios = array.new<BullishScenario>()
-var int nextBullishScenarioSequence = 1
-var int nextHistoricalLineSequence = 1
+// Label stacks prevent multiple BLs that share a candle from obscuring one
+// another. Pending scenarios stack at their sweep; resolved scenarios receive
+// a new stack position on their resolution candle.
+var map<int, int> lineLabelStackCountsByBar = map.new<int, int>()
+var map<int, int> scenarioLabelStackCountsByBar = map.new<int, int>()
+var array<int> nextBullishScenarioSequenceRef = array.new_int(1, 1)
+// Pine functions may mutate arrays but not global scalar variables.
+var array<int> nextHistoricalLineSequenceRef = array.new_int(1, 1)
 var bool initialized = false
 var int direction = na
 var int directionSinceIndex = na
@@ -262,6 +308,19 @@ f_clearIntArray(array<int> values) =>
     while array.size(values) > 0
         array.pop(values)
 
+// A newer confirmed BoS supersedes the older active BoS.  Retire its CHoCH
+// track as well as removing its ID, so only the current BoS can reverse the
+// current structure.
+f_deactivateActiveBosTracks() =>
+    if array.size(activeBosIds) > 0
+        for activeIdPos = 0 to array.size(activeBosIds) - 1
+            int bosId = array.get(activeBosIds, activeIdPos)
+            if bosId >= 0 and bosId < array.size(chochTracks)
+                ChochTrack track = array.get(chochTracks, bosId)
+                track.active := false
+                array.set(chochTracks, bosId, track)
+    f_clearIntArray(activeBosIds)
+
 f_sectionContainsPivotBar(LiquiditySection section, int pivotBar) =>
     int sectionEnd = section.active ? bar_index : section.endBar
     not na(pivotBar) and not na(sectionEnd) and pivotBar >= section.startBar and pivotBar <= sectionEnd
@@ -277,6 +336,7 @@ f_markSectionsContainingPivotDirty(int pivotId, int pivotBar) =>
             LiquiditySection section = array.get(liquiditySections, sectionId)
             if f_sectionContainsPivotBar(section, pivotBar)
                 section.liquidityDirty := true
+                section.representativeDirty := true
                 array.set(liquiditySections, sectionId, section)
 
 f_pivotLevel(Pivot p) =>
@@ -333,12 +393,6 @@ f_destroyPivot(int pivotId) =>
 // BEARISH-PIVOT HELPERS FOR BULLISH-SCENARIO CONFIRMATION
 //=============================================================================
 
-f_bearishPivotHigh(BearishPivot p) =>
-    p.state == PENDING ? p.runningMax : p.pivotHigh
-
-f_bearishPivotCandle(BearishPivot p) =>
-    p.state == PENDING ? p.runningMaxBar : p.pivotBar
-
 f_confirmBearishPivot(int pivotId) =>
     BearishPivot p = array.get(bearishCandidates, pivotId)
     if p.state == PENDING
@@ -364,17 +418,17 @@ f_destroyBearishPivot(int pivotId) =>
         f_removeInt(aliveBearishPivotIds, pivotId)
         array.set(bearishCandidates, pivotId, p)
 
-// Called before the current candle mutates bearish-pivot state, so a pending
-// pivot contributes its prior running high rather than defining its own target.
+// Called before the current candle mutates bearish-pivot state. Only alive
+// bearish pivots are eligible for the retained third confirmation.
 f_newestEligibleBearishPivotAbove(float liquidityLevel) =>
     int newestId = na
     int newestBar = na
     if array.size(bearishCandidates) > 0
         for pivotId = 0 to array.size(bearishCandidates) - 1
             BearishPivot p = array.get(bearishCandidates, pivotId)
-            float pivotHigh = f_bearishPivotHigh(p)
-            int pivotBar = f_bearishPivotCandle(p)
-            bool eligible = (p.state == PENDING or p.state == ALIVE) and not na(pivotHigh) and not na(pivotBar) and pivotHigh > liquidityLevel
+            float pivotHigh = p.pivotHigh
+            int pivotBar = p.pivotBar
+            bool eligible = p.state == ALIVE and not na(pivotHigh) and not na(pivotBar) and pivotHigh > liquidityLevel
             if eligible and (na(newestBar) or pivotBar > newestBar or (pivotBar == newestBar and pivotId > newestId))
                 newestId := pivotId
                 newestBar := pivotBar
@@ -389,19 +443,19 @@ f_offsetFromAbsIndex(int absIndex) =>
 
 f_highAt(int absIndex) =>
     int offset = f_offsetFromAbsIndex(absIndex)
-    offset >= 0 and offset <= bar_index ? high[offset] : na
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? high[offset] : na
 
 f_lowAt(int absIndex) =>
     int offset = f_offsetFromAbsIndex(absIndex)
-    offset >= 0 and offset <= bar_index ? low[offset] : na
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? low[offset] : na
 
 f_openAt(int absIndex) =>
     int offset = f_offsetFromAbsIndex(absIndex)
-    offset >= 0 and offset <= bar_index ? open[offset] : na
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? open[offset] : na
 
 f_closeAt(int absIndex) =>
     int offset = f_offsetFromAbsIndex(absIndex)
-    offset >= 0 and offset <= bar_index ? close[offset] : na
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? close[offset] : na
 
 f_sideAt(int absIndex) =>
     float o = f_openAt(absIndex)
@@ -423,25 +477,25 @@ f_isResume(int dir, bool isBull, bool isBear) =>
 f_extremeValue(int dir, int absIndex) =>
     dir == DIR_UP ? f_highAt(absIndex) : f_lowAt(absIndex)
 
-f_bosHunted(int dir, float level, string huntMode) =>
-    dir == DIR_UP ? (huntMode == "wick" ? high : close) >= level : (huntMode == "wick" ? low : close) <= level
+f_bosHunted(int dir, float level) =>
+    dir == DIR_UP ? high >= level : low <= level
 
-f_chochHunted(int dir, float level, string huntMode) =>
-    dir == DIR_UP ? (huntMode == "wick" ? low : close) <= level : (huntMode == "wick" ? high : close) >= level
+f_chochHunted(int dir, float level) =>
+    dir == DIR_UP ? low <= level : high >= level
 
-f_newChochLevel(int dir, string huntMode) =>
-    dir == DIR_UP ? (huntMode == "wick" ? low : close) : (huntMode == "wick" ? high : close)
+f_newChochLevel(int dir) =>
+    dir == DIR_UP ? low : high
 
 f_rangeCounterTrendExtreme(int dir, int startIdx, int endIdx) =>
     float outLevel = na
     int outIndex = na
     if startIdx <= endIdx
         outLevel := dir == DIR_UP ? f_lowAt(startIdx) : f_highAt(startIdx)
-        outIndex := startIdx
+        outIndex := not na(outLevel) ? startIdx : na
         if endIdx > startIdx
             for index = startIdx + 1 to endIdx
                 float candidate = dir == DIR_UP ? f_lowAt(index) : f_highAt(index)
-                if not na(candidate) and (dir == DIR_UP ? candidate < outLevel : candidate > outLevel)
+                if not na(candidate) and (na(outLevel) or (dir == DIR_UP ? candidate < outLevel : candidate > outLevel))
                     outLevel := candidate
                     outIndex := index
     [outLevel, outIndex]
@@ -451,10 +505,17 @@ f_rangeCounterTrendExtreme(int dir, int startIdx, int endIdx) =>
 f_initialChoch(int dir, int startIdx, int huntIdx) =>
     f_rangeCounterTrendExtreme(dir, startIdx, huntIdx - 1)
 
+f_bosSwingPasses(float bosLevel, float chochLevel) =>
+    bool passes = not na(bosLevel) and not na(chochLevel)
+    if passes and minSwingPct > 0.0
+        float midpoint = math.abs((bosLevel + chochLevel) / 2.0)
+        passes := midpoint > 0.0 and math.abs(bosLevel - chochLevel) / midpoint * 100.0 >= minSwingPct
+    passes
+
 f_drawMarkerLine(int absIndex, color clr, string sty, bool isBullish) =>
     if absIndex >= 0 and absIndex <= bar_index
         int offset = f_offsetFromAbsIndex(absIndex)
-        if offset >= 0 and offset <= bar_index
+        if offset >= 0 and offset <= bar_index and offset <= 5000
             float y = isBullish ? high[offset] + syminfo.mintick * markerOffsetTicks : low[offset] - syminfo.mintick * markerOffsetTicks
             line.new(x1 = absIndex, y1 = y, x2 = absIndex + chochMarkerLengthBars, y2 = y, xloc = xloc.bar_index, extend = extend.none, color = clr, style = sty, width = chochMarkerWidth)
 
@@ -466,14 +527,16 @@ f_drawIndependentChochLine(int absIndex, bool isBullish, int endIndex) =>
     line drawing = na
     if absIndex >= 0 and absIndex <= endIndex and endIndex <= bar_index
         int offset = f_offsetFromAbsIndex(absIndex)
-        if offset >= 0 and offset <= bar_index
+        if offset >= 0 and offset <= bar_index and offset <= 5000
             float y = isBullish ? high[offset] + syminfo.mintick * markerOffsetTicks : low[offset] - syminfo.mintick * markerOffsetTicks
-            drawing := line.new(x1 = absIndex, y1 = y, x2 = endIndex, y2 = y, xloc = xloc.bar_index, extend = extend.none, color = independentChochColor, style = line.style_solid, width = chochMarkerWidth)
+            // A thin dotted iCHoCH stays distinguishable from thicker BOS
+            // ranges and is created before the thinner liquidity layers.
+            drawing := line.new(x1 = absIndex, y1 = y, x2 = endIndex, y2 = y, xloc = xloc.bar_index, extend = extend.none, color = independentChochColor, style = line.style_dotted, width = chochMarkerWidth)
     drawing
 
 f_addBosSection(int levelOriginBar, bool confirmedBos) =>
     int sectionId = array.size(liquiditySections)
-    LiquiditySection section = LiquiditySection.new(id = sectionId, startBar = levelOriginBar, endBar = na, active = true, confirmedBos = confirmedBos, independentChochDrawing = na, liquidityDirty = true)
+    LiquiditySection section = LiquiditySection.new(id = sectionId, startBar = levelOriginBar, endBar = na, active = true, confirmedBos = confirmedBos, independentChochDrawing = na, liquidityDirty = true, liquidityFinalized = false, representativePivotId = na, representativeDirty = true)
     array.push(liquiditySections, section)
     sectionId
 
@@ -492,6 +555,7 @@ f_setPotentialBosSectionStart(int sectionId, int levelOriginBar) =>
         if section.active and not section.confirmedBos and section.startBar != levelOriginBar
             section.startBar := levelOriginBar
             section.liquidityDirty := true
+            section.representativeDirty := true
             array.set(liquiditySections, sectionId, section)
 
 f_confirmBosSection(int sectionId) =>
@@ -500,6 +564,7 @@ f_confirmBosSection(int sectionId) =>
         if section.active and not section.confirmedBos
             section.confirmedBos := true
             section.liquidityDirty := true
+            section.representativeDirty := true
             array.set(liquiditySections, sectionId, section)
 
 f_closeSection(int sectionId, int endBar) =>
@@ -518,11 +583,11 @@ f_closeSection(int sectionId, int endBar) =>
         // The reversal candle is processed by the pivot state machine later
         // in this bar. Re-evaluate the final closed window after that update.
         section.liquidityDirty := true
+        section.representativeDirty := true
         array.set(liquiditySections, sectionId, section)
 
-// Confirmed BoS sections overlap during one structure, but all terminate
-// together when that structure reverses. The potential section is closed
-// separately with its exclusive iCHoCH boundary before this function runs.
+// A newer pending or confirmed BoS closes the prior confirmed BoS section at
+// the candle before its own level-origin. The potential section is separate.
 f_closeActiveBosSections(int endBar) =>
     if array.size(liquiditySections) > 0
         for sectionId = 0 to array.size(liquiditySections) - 1
@@ -537,10 +602,14 @@ f_closeActiveBosSections(int endBar) =>
 f_candlesIntersect(int olderBar, int newerBar) =>
     int olderOffset = bar_index - olderBar
     int newerOffset = bar_index - newerBar
-    bool validOffsets = olderOffset >= 0 and olderOffset <= bar_index and newerOffset >= 0 and newerOffset <= bar_index
+    bool validOffsets = olderOffset >= 0 and olderOffset <= bar_index and olderOffset <= 5000 and newerOffset >= 0 and newerOffset <= bar_index and newerOffset <= 5000
     bool intersects = false
     if validOffsets
-        intersects := math.max(low[olderOffset], low[newerOffset]) <= math.min(high[olderOffset], high[newerOffset])
+        float olderLow = f_lowAt(olderBar)
+        float newerLow = f_lowAt(newerBar)
+        float olderHigh = f_highAt(olderBar)
+        float newerHigh = f_highAt(newerBar)
+        intersects := not na(olderLow) and not na(newerLow) and not na(olderHigh) and not na(newerHigh) and math.max(olderLow, newerLow) <= math.min(olderHigh, newerHigh)
     intersects
 
 f_pendingPairIsAllowed(Pivot older, Pivot newer) =>
@@ -575,16 +644,44 @@ f_pairIsValid(int olderId, int newerId) =>
 f_historicalLineKey(int olderId, int olderBar, int newerId, int newerBar) =>
     str.tostring(olderId) + "@" + str.tostring(olderBar) + ":" + str.tostring(newerId) + "@" + str.tostring(newerBar)
 
-f_recordHistoricalLiquidityLine(string key, int olderId, int newerId, int olderBar, int newerBar, float level) =>
-    if not map.contains(historicalLineSequenceByKey, key)
-        int sequenceNumber = nextHistoricalLineSequence
-        nextHistoricalLineSequence += 1
+f_labelStackStepTicks() =>
+    math.max(offsetTicks, 1) * 2
+
+f_nextLabelStackIndex(map<int, int> stackCountsByBar, int labelBar) =>
+    int stackIndex = map.contains(stackCountsByBar, labelBar) ? map.get(stackCountsByBar, labelBar) : 0
+    map.put(stackCountsByBar, labelBar, stackIndex + 1)
+    stackIndex
+
+f_historicalLineExists(string key) =>
+    bool found = false
+    if array.size(historicalLiquidityLines) > 0
+        for lineIndex = 0 to array.size(historicalLiquidityLines) - 1
+            HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
+            if liquidity.key == key
+                found := true
+                break
+    found
+
+f_recordHistoricalLiquidityLine(int sectionId, string key, int olderId, int newerId, int olderBar, int newerBar, float level, float newerPivotLevel) =>
+    if not f_historicalLineExists(key)
+        int sequenceNumber = na
+        if map.contains(historicalLineSequenceByKey, key)
+            sequenceNumber := map.get(historicalLineSequenceByKey, key)
+        else
+            sequenceNumber := array.get(nextHistoricalLineSequenceRef, 0)
+            array.set(nextHistoricalLineSequenceRef, 0, sequenceNumber + 1)
+            map.put(historicalLineSequenceByKey, key, sequenceNumber)
         line drawing = na
-        if showLiquidityLines
-            drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = level, xloc = xloc.bar_index, extend = extend.none, color = historicalLineColor, width = liquidityLineWidth)
-        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, drawing = drawing)
+        label idLabel = na
+        if showLevel1LiquidityLines
+            drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = newerPivotLevel, xloc = xloc.bar_index, extend = extend.none, color = level1HistoricalLineColor, width = level1LiquidityLineWidth)
+            int midpointBar = int(math.round((olderBar + newerBar) / 2.0))
+            int stackIndex = f_nextLabelStackIndex(lineLabelStackCountsByBar, midpointBar)
+            float midpointLevel = (level + newerPivotLevel) / 2.0 + syminfo.mintick * f_labelStackStepTicks() * stackIndex
+            idLabel := label.new(x = midpointBar, y = midpointLevel, text = "L1 #" + str.tostring(sequenceNumber), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level1LineLabelColor, size = size.small)
+        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, drawing = drawing, idLabel = idLabel)
         array.push(historicalLiquidityLines, liquidity)
-        map.put(historicalLineSequenceByKey, key, sequenceNumber)
+    0
 
 f_formingLineExists(string key) =>
     bool found = false
@@ -596,9 +693,68 @@ f_formingLineExists(string key) =>
                 break
     found
 
+f_removeFormingLiquidityLineByKey(string key) =>
+    if array.size(formingLiquidityLines) > 0
+        for lineIndex = array.size(formingLiquidityLines) - 1 to 0
+            FormingLiquidityLine forming = array.get(formingLiquidityLines, lineIndex)
+            if forming.key == key
+                if not na(forming.drawing)
+                    line.delete(forming.drawing)
+                array.remove(formingLiquidityLines, lineIndex)
+
+// Before confirming `exceptKey`, remove only predecessor lines in this same
+// section. The rule is deliberately derived during every active-zone rebuild:
+// it is never stored as a permanent global promotion.
+f_removePredecessorLiquidityLines(int sectionId, int promotedOlderPivotId, string exceptKey) =>
+    if array.size(formingLiquidityLines) > 0
+        for lineIndex = array.size(formingLiquidityLines) - 1 to 0
+            FormingLiquidityLine forming = array.get(formingLiquidityLines, lineIndex)
+            if forming.sectionId == sectionId and forming.key != exceptKey and forming.newerPivotId == promotedOlderPivotId
+                if not na(forming.drawing)
+                    line.delete(forming.drawing)
+                array.remove(formingLiquidityLines, lineIndex)
+    if array.size(historicalLiquidityLines) > 0
+        for lineIndex = array.size(historicalLiquidityLines) - 1 to 0
+            HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
+            if liquidity.sectionId == sectionId and liquidity.key != exceptKey and liquidity.newerPivotId == promotedOlderPivotId
+                if not na(liquidity.drawing)
+                    line.delete(liquidity.drawing)
+                if not na(liquidity.idLabel)
+                    label.delete(liquidity.idLabel)
+                array.remove(historicalLiquidityLines, lineIndex)
+
+f_rebuildLineLabelStacks() =>
+    map.clear(lineLabelStackCountsByBar)
+    if array.size(historicalLiquidityLines) > 0
+        for lineIndex = 0 to array.size(historicalLiquidityLines) - 1
+            HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
+            int midpointBar = int(math.round((liquidity.olderPivotBar + liquidity.newerPivotBar) / 2.0))
+            f_nextLabelStackIndex(lineLabelStackCountsByBar, midpointBar)
+
+f_clearSectionLiquidityLines(int sectionId) =>
+    if array.size(formingLiquidityLines) > 0
+        for lineIndex = array.size(formingLiquidityLines) - 1 to 0
+            FormingLiquidityLine forming = array.get(formingLiquidityLines, lineIndex)
+            if forming.sectionId == sectionId
+                if not na(forming.drawing)
+                    line.delete(forming.drawing)
+                array.remove(formingLiquidityLines, lineIndex)
+    if array.size(historicalLiquidityLines) > 0
+        for lineIndex = array.size(historicalLiquidityLines) - 1 to 0
+            HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
+            if liquidity.sectionId == sectionId
+                if not na(liquidity.drawing)
+                    line.delete(liquidity.drawing)
+                if not na(liquidity.idLabel)
+                    label.delete(liquidity.idLabel)
+                array.remove(historicalLiquidityLines, lineIndex)
+    f_rebuildLineLabelStacks()
+
 f_highestSweepHigh(int olderBar, int newerBar) =>
-    int scanStart = includePivotCandlesInSweepHigh ? olderBar : olderBar + 1
-    int scanEnd = includePivotCandlesInSweepHigh ? newerBar : newerBar - 1
+    // Both pivot candles are structural members of the pair and therefore
+    // always contribute to its required high.
+    int scanStart = olderBar
+    int scanEnd = newerBar
     float sweepHigh = na
     if scanStart <= scanEnd
         sweepHigh := f_highAt(scanStart)
@@ -609,48 +765,66 @@ f_highestSweepHigh(int olderBar, int newerBar) =>
                     sweepHigh := candidateHigh
     sweepHigh
 
-f_hasSweptHighSince(int startBar, float sweepHigh) =>
-    bool swept = false
-    if not na(sweepHigh) and startBar <= bar_index
-        for scanBar = startBar to bar_index
-            float candidateHigh = f_highAt(scanBar)
-            if not swept and not na(candidateHigh) and f_highHunted(candidateHigh, sweepHigh)
-                swept := true
-    swept
+// OHLC cannot establish which level was reached first on an ambiguous candle.
+// The default removes the line; the optional legacy policy approximates order
+// from candle direction.
+f_formingLineOutcomeBetween(int startBar, int endBar, float olderPivotLow, float sweepHigh, bool forceHighAtStart) =>
+    int outcome = FORMING_LINE_PENDING
+    if not na(sweepHigh) and startBar <= endBar
+        for scanBar = startBar to endBar
+            if outcome == FORMING_LINE_PENDING
+                bool lowHunted = f_lowHunted(f_lowAt(scanBar), olderPivotLow)
+                // The newer pivot's own high confirms its matching sweep even
+                // with strict-touch mode; its simultaneous low remains ambiguous.
+                bool highHunted = (forceHighAtStart and scanBar == startBar) or f_highHunted(f_highAt(scanBar), sweepHigh)
+                if lowHunted and highHunted
+                    outcome := FORMING_LINE_REMOVED
+                    if ambiguousLiquidityOutcome == "Use candle direction"
+                        int side = f_sideAt(scanBar)
+                        outcome := side == DIR_DOWN ? FORMING_LINE_CONFIRMED : FORMING_LINE_REMOVED
+                else if lowHunted
+                    outcome := FORMING_LINE_REMOVED
+                else if highHunted
+                    outcome := FORMING_LINE_CONFIRMED
+    outcome
 
-f_registerLiquidityPair(int olderId, int newerId) =>
+f_registerLiquidityPair(int sectionId, int sectionEnd, int olderId, int newerId) =>
     Pivot older = array.get(candidates, olderId)
     Pivot newer = array.get(candidates, newerId)
     float level = f_pivotLevel(older)
+    float newerPivotLevel = f_pivotLevel(newer)
     int olderBar = f_pivotCandle(older)
     int newerBar = f_pivotCandle(newer)
     string key = f_historicalLineKey(olderId, olderBar, newerId, newerBar)
     float sweepHigh = f_highestSweepHigh(olderBar, newerBar)
-    if not na(sweepHigh) and not map.contains(historicalLineSequenceByKey, key) and not f_formingLineExists(key)
-        if f_hasSweptHighSince(newerBar, sweepHigh)
-            f_recordHistoricalLiquidityLine(key, olderId, newerId, olderBar, newerBar, level)
-        else
+    if not na(sweepHigh) and not f_historicalLineExists(key) and not f_formingLineExists(key)
+        // If the newer pivot provides the pair's highest high, it hunts that
+        // exact level on its own candle, independent of the touch setting.
+        // Its low is still arbitrated on that candle before confirmation.
+        bool newerPivotHuntsSweepHigh = f_highAt(newerBar) == sweepHigh
+        int outcome = f_formingLineOutcomeBetween(newerBar, sectionEnd, level, sweepHigh, newerPivotHuntsSweepHigh)
+        if outcome == FORMING_LINE_CONFIRMED
+            f_removePredecessorLiquidityLines(sectionId, olderId, key)
+            f_recordHistoricalLiquidityLine(sectionId, key, olderId, newerId, olderBar, newerBar, level, newerPivotLevel)
+        else if outcome == FORMING_LINE_PENDING
             line drawing = na
-            if showLiquidityLines
-                drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = level, xloc = xloc.bar_index, extend = extend.none, color = formingLineColor, style = line.style_dashed, width = liquidityLineWidth)
-            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, sweepHigh = sweepHigh, drawing = drawing)
+            if showLevel1LiquidityLines
+                drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = newerPivotLevel, xloc = xloc.bar_index, extend = extend.none, color = level1FormingLineColor, style = line.style_dashed, width = level1LiquidityLineWidth)
+            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, sweepHigh = sweepHigh, lastEvaluatedBar = sectionEnd, drawing = drawing)
             array.push(formingLiquidityLines, forming)
+    0
 
-f_updateFormingLiquidityLines() =>
-    if array.size(formingLiquidityLines) > 0
-        for lineIndex = array.size(formingLiquidityLines) - 1 to 0
-            FormingLiquidityLine forming = array.get(formingLiquidityLines, lineIndex)
-            if f_highHunted(high, forming.sweepHigh)
-                if not na(forming.drawing)
-                    line.delete(forming.drawing)
-                f_recordHistoricalLiquidityLine(forming.key, forming.olderPivotId, forming.newerPivotId, forming.olderPivotBar, forming.newerPivotBar, forming.level)
-                array.remove(formingLiquidityLines, lineIndex)
 
-f_setScenarioMarker(BullishScenario scenario, string text, color clr, float y) =>
+f_setScenarioMarker(BullishScenario scenario, string markerText, color clr, float y) =>
     if not na(scenario.marker)
-        label.set_text(scenario.marker, text)
+        int stackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
+        label.set_text(scenario.marker, markerText)
         label.set_textcolor(scenario.marker, clr)
-        label.set_y(scenario.marker, y)
+        label.set_x(scenario.marker, bar_index)
+        label.set_y(scenario.marker, y - syminfo.mintick * f_labelStackStepTicks() * stackIndex)
+
+f_scenarioMarkerText(int sourceLevel, int lineSequenceNumber, string status) =>
+    (sourceLevel == 2 ? "BL2" : "BL1") + status + " #" + str.tostring(lineSequenceNumber)
 
 f_openBullishScenarios(bool isRed) =>
     if array.size(historicalLiquidityLines) > 0
@@ -658,10 +832,33 @@ f_openBullishScenarios(bool isRed) =>
             HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
             if not map.contains(scenarioSequenceBySourceLineKey, liquidity.key) and f_lowHunted(low, liquidity.level)
                 label marker = na
+                int markerStackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
                 if showBullishScenarios
-                    marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * offsetTicks, text = "BL?", xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = scenarioPendingColor, size = iconSize)
-                BullishScenario scenario = BullishScenario.new(sequenceNumber = nextBullishScenarioSequence, sourceLineKey = liquidity.key, liquidityLevel = liquidity.level, sweepBar = bar_index, redSequenceLow = low, redSequenceActive = isRed, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker)
-                nextBullishScenarioSequence += 1
+                    marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(1, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = scenarioPendingColor, size = size.small)
+                int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
+                float sequenceLow = isRed ? low : na
+                int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
+                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 1, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker)
+                array.set(nextBullishScenarioSequenceRef, 0, sequenceNumber + 1)
+                array.push(bullishScenarios, scenario)
+                map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
+
+// Level 2 uses the same scenario state machine, but its source keys are
+// namespaced, so a Level 1 and Level 2 line can never suppress each other.
+f_openLevel2BullishScenarios(bool isRed) =>
+    if array.size(level2HistoricalLiquidityLines) > 0
+        for lineIndex = 0 to array.size(level2HistoricalLiquidityLines) - 1
+            HistoricalLiquidityLine liquidity = array.get(level2HistoricalLiquidityLines, lineIndex)
+            if not map.contains(scenarioSequenceBySourceLineKey, liquidity.key) and f_lowHunted(low, liquidity.level)
+                label marker = na
+                int markerStackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
+                if showBullishScenarios
+                    marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(2, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level2HistoricalLineColor, size = size.small)
+                int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
+                float sequenceLow = isRed ? low : na
+                int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
+                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 2, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker)
+                array.set(nextBullishScenarioSequenceRef, 0, sequenceNumber + 1)
                 array.push(bullishScenarios, scenario)
                 map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
 
@@ -670,31 +867,78 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
         for scenarioIndex = 0 to array.size(bullishScenarios) - 1
             BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
             if scenario.state == 0 and bar_index > scenario.sweepBar
-                bool failed = false
-                if scenario.redSequenceActive
+                bool rejected = false
+                if scenario.phase == SCENARIO_WAIT_RED
                     if isRed
-                        scenario.redSequenceLow := math.min(scenario.redSequenceLow, low)
+                        scenario.phase := SCENARIO_RED_RUN
+                        scenario.sequenceLow := low
+                else if scenario.phase == SCENARIO_RED_RUN
+                    if isRed
+                        scenario.sequenceLow := math.min(scenario.sequenceLow, low)
+                    else if isGreen
+                        scenario.phase := SCENARIO_GREEN_RUN
+                        scenario.sequenceLow := math.min(scenario.sequenceLow, low)
                     else
-                        scenario.redSequenceActive := false
-                        // The first green candle is optional in the failure
-                        // test; a doji always becomes a normal later test.
-                        if (not isGreen or includeFirstGreenInScenarioFailure) and f_lowHunted(low, scenario.redSequenceLow)
-                            failed := true
-                else if f_lowHunted(low, scenario.redSequenceLow)
-                    failed := true
-                if failed
+                        scenario.phase := SCENARIO_WAIT_RED
+                        scenario.sequenceLow := na
+                else if scenario.phase == SCENARIO_GREEN_RUN
+                    if isGreen
+                        scenario.sequenceLow := math.min(scenario.sequenceLow, low)
+                    else if isRed
+                        scenario.phase := SCENARIO_AWAIT_PIVOT
+                        scenario.pivotTriggerBar := bar_index
+                        if f_lowHunted(low, scenario.sequenceLow)
+                            rejected := true
+                    else
+                        scenario.phase := SCENARIO_WAIT_RED
+                        scenario.sequenceLow := na
+                // Once a bearish candidate is linked, lower-low arbitration is
+                // resolved after its lifecycle update on this same candle.
+                if rejected
                     scenario.state := 2
-                    f_setScenarioMarker(scenario, "BL×", scenarioFailedColor, scenario.redSequenceLow - syminfo.mintick * offsetTicks)
-                else
+                    f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                else if scenario.phase != SCENARIO_AWAIT_PIVOT
                     int targetId = f_newestEligibleBearishPivotAbove(scenario.liquidityLevel)
                     if not na(targetId)
                         BearishPivot target = array.get(bearishCandidates, targetId)
-                        float targetHigh = f_bearishPivotHigh(target)
+                        float targetHigh = target.pivotHigh
                         if f_highHunted(high, targetHigh)
                             scenario.state := 1
                             scenario.targetPivotId := targetId
                             scenario.targetPivotHigh := targetHigh
-                            f_setScenarioMarker(scenario, "BL✓", scenarioConfirmedColor, targetHigh + syminfo.mintick * offsetTicks)
+                            f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "✓"), scenarioConfirmedColor, targetHigh + syminfo.mintick * offsetTicks)
+                array.set(bullishScenarios, scenarioIndex, scenario)
+
+// Resolve the candidate created by a scenario's own green-to-red transition.
+// This runs after the mirrored bearish detector, so immediate confirmations are
+// visible and several scenarios may safely share the same candidate.
+f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
+    if array.size(bullishScenarios) > 0
+        for scenarioIndex = 0 to array.size(bullishScenarios) - 1
+            BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
+            if scenario.state == 0 and scenario.phase == SCENARIO_AWAIT_PIVOT
+                if na(scenario.linkedPivotId) and scenario.pivotTriggerBar == bar_index and not na(createdPivotId)
+                    scenario.linkedPivotId := createdPivotId
+                if not na(scenario.linkedPivotId)
+                    BearishPivot pivot = array.get(bearishCandidates, scenario.linkedPivotId)
+                    bool lowSwept = f_lowHunted(low, scenario.sequenceLow)
+                    if pivot.state == INVALID
+                        // A simultaneous lower-low conflict is directional:
+                        // bullish means low then high (confirmation wins),
+                        // while bearish means high then low (rejection wins).
+                        bool confirm = not lowSwept or isGreen
+                        scenario.state := confirm ? 1 : 2
+                        scenario.targetPivotId := scenario.linkedPivotId
+                        scenario.targetPivotHigh := pivot.maxHigh
+                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, confirm ? "✓" : "×"), confirm ? scenarioConfirmedColor : scenarioRejectedColor, confirm ? pivot.maxHigh + syminfo.mintick * offsetTicks : scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                    else if pivot.state == ALIVE
+                        scenario.state := 2
+                        scenario.targetPivotId := scenario.linkedPivotId
+                        scenario.targetPivotHigh := pivot.pivotHigh
+                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                    else if lowSwept
+                        scenario.state := 2
+                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
 f_bullishScenarioCount(int state) =>
@@ -716,12 +960,15 @@ f_sortPivotIdsByCandle(array<int> pivotIds) =>
                 array.set(pivotIds, scanPos - 1, currentId)
                 scanPos -= 1
 
-f_matchHistoricalSection(int sectionId) =>
+// The newest open section is provisional: recreate its complete line output
+// on every completed candle. A closed section runs this once, then is sealed.
+f_rebuildLiquiditySection(int sectionId) =>
     LiquiditySection section = array.get(liquiditySections, sectionId)
-    if section.liquidityDirty
+    int sectionEnd = section.active ? bar_index : section.endBar
+    if not na(sectionEnd)
+        f_clearSectionLiquidityLines(sectionId)
         array<int> eligiblePivotIds = array.new_int()
-        int sectionEnd = section.active ? bar_index : section.endBar
-        if not na(sectionEnd) and array.size(activeBullishPivotIds) > 0
+        if array.size(activeBullishPivotIds) > 0
             for livePos = 0 to array.size(activeBullishPivotIds) - 1
                 int pivotId = array.get(activeBullishPivotIds, livePos)
                 Pivot pivot = array.get(candidates, pivotId)
@@ -739,16 +986,212 @@ f_matchHistoricalSection(int sectionId) =>
                         if not matched and not array.get(consumed, olderPos)
                             int olderId = array.get(eligiblePivotIds, olderPos)
                             if f_pairIsValid(olderId, newerId)
-                                f_registerLiquidityPair(olderId, newerId)
+                                f_registerLiquidityPair(sectionId, sectionEnd, olderId, newerId)
                                 array.set(consumed, olderPos, true)
                                 array.set(consumed, newerPos, true)
                                 matched := true
         section.liquidityDirty := false
         array.set(liquiditySections, sectionId, section)
 
+f_latestActiveLiquiditySectionId() =>
+    int latestId = na
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            if section.active
+                latestId := sectionId
+    latestId
+
+f_finalizeClosedLiquiditySections() =>
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            // Wait one completed bar so the closing candle's pivot transitions
+            // are included before the section is sealed.
+            if not section.active and not section.liquidityFinalized and section.endBar < bar_index
+                f_rebuildLiquiditySection(sectionId)
+                section := array.get(liquiditySections, sectionId)
+                section.liquidityFinalized := true
+                array.set(liquiditySections, sectionId, section)
+
+//=============================================================================
+// LEVEL 2: CROSS-SECTION REPRESENTATIVE LIQUIDITY
+//=============================================================================
+
+// A Level 2 representative is the oldest eligible bullish pivot in a section.
+f_oldestLevel2RepresentativePivotId(LiquiditySection section) =>
+    int representativeId = na
+    int sectionEnd = section.active ? bar_index : section.endBar
+    if not na(sectionEnd) and array.size(activeBullishPivotIds) > 0
+        for livePos = 0 to array.size(activeBullishPivotIds) - 1
+            int pivotId = array.get(activeBullishPivotIds, livePos)
+            Pivot pivot = array.get(candidates, pivotId)
+            if f_pivotIsEligible(pivot, section.startBar, sectionEnd)
+                if na(representativeId) or f_pivotComesBefore(pivotId, representativeId)
+                    representativeId := pivotId
+    representativeId
+
+f_refreshLevel2Representatives() =>
+    bool changed = false
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            if section.representativeDirty
+                int previousId = section.representativePivotId
+                int currentId = f_oldestLevel2RepresentativePivotId(section)
+                bool identityChanged = (na(previousId) and not na(currentId)) or (not na(previousId) and na(currentId)) or (not na(previousId) and not na(currentId) and previousId != currentId)
+                section.representativePivotId := currentId
+                section.representativeDirty := false
+                array.set(liquiditySections, sectionId, section)
+                changed := changed or identityChanged
+    changed
+
+f_level2LineKey(int olderId, int olderBar, int newerId, int newerBar) =>
+    "L2:" + f_historicalLineKey(olderId, olderBar, newerId, newerBar)
+
+f_level2HistoricalLineExists(string key) =>
+    bool found = false
+    if array.size(level2HistoricalLiquidityLines) > 0
+        for lineIndex = 0 to array.size(level2HistoricalLiquidityLines) - 1
+            HistoricalLiquidityLine liquidity = array.get(level2HistoricalLiquidityLines, lineIndex)
+            if liquidity.key == key
+                found := true
+                break
+    found
+
+f_level2FormingLineExists(string key) =>
+    bool found = false
+    if array.size(level2FormingLiquidityLines) > 0
+        for lineIndex = 0 to array.size(level2FormingLiquidityLines) - 1
+            FormingLiquidityLine forming = array.get(level2FormingLiquidityLines, lineIndex)
+            if forming.key == key
+                found := true
+                break
+    found
+
+f_recordLevel2HistoricalLiquidityLine(string key, int olderId, int newerId, int olderBar, int newerBar, float level, float newerLevel) =>
+    if not f_level2HistoricalLineExists(key)
+        int sequenceNumber = na
+        if map.contains(level2LineSequenceByKey, key)
+            sequenceNumber := map.get(level2LineSequenceByKey, key)
+        else
+            sequenceNumber := array.get(nextLevel2LineSequenceRef, 0)
+            array.set(nextLevel2LineSequenceRef, 0, sequenceNumber + 1)
+            map.put(level2LineSequenceByKey, key, sequenceNumber)
+        line drawing = na
+        label idLabel = na
+        if showLevel2LiquidityLines
+            drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = newerLevel, xloc = xloc.bar_index, extend = extend.none, color = level2HistoricalLineColor, width = level2LiquidityLineWidth)
+            int midpointBar = int(math.round((olderBar + newerBar) / 2.0))
+            int stackIndex = f_nextLabelStackIndex(level2LineLabelStackCountsByBar, midpointBar)
+            // Level 1 IDs stack above their lines; Level 2 IDs stack below,
+            // including the first label, to keep the two systems legible.
+            float midpointLevel = (level + newerLevel) / 2.0 - syminfo.mintick * f_labelStackStepTicks() * (stackIndex + 1)
+            idLabel := label.new(x = midpointBar, y = midpointLevel, text = "L2 #" + str.tostring(sequenceNumber), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level2LineLabelColor, size = size.small)
+        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, drawing = drawing, idLabel = idLabel)
+        array.push(level2HistoricalLiquidityLines, liquidity)
+    0
+
+f_registerLevel2LiquidityPair(int olderId, int newerId) =>
+    Pivot older = array.get(candidates, olderId)
+    Pivot newer = array.get(candidates, newerId)
+    float level = f_pivotLevel(older)
+    float newerLevel = f_pivotLevel(newer)
+    int olderBar = f_pivotCandle(older)
+    int newerBar = f_pivotCandle(newer)
+    string key = f_level2LineKey(olderId, olderBar, newerId, newerBar)
+    float sweepHigh = f_highestSweepHigh(olderBar, newerBar)
+    if not na(sweepHigh) and not f_level2HistoricalLineExists(key) and not f_level2FormingLineExists(key)
+        bool newerPivotHuntsSweepHigh = f_highAt(newerBar) == sweepHigh
+        int outcome = f_formingLineOutcomeBetween(newerBar, bar_index, level, sweepHigh, newerPivotHuntsSweepHigh)
+        if outcome == FORMING_LINE_CONFIRMED
+            f_recordLevel2HistoricalLiquidityLine(key, olderId, newerId, olderBar, newerBar, level, newerLevel)
+        else if outcome == FORMING_LINE_PENDING
+            line drawing = na
+            if showLevel2LiquidityLines
+                drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = newerLevel, xloc = xloc.bar_index, extend = extend.none, color = level2FormingLineColor, style = line.style_dashed, width = level2LiquidityLineWidth)
+            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, sweepHigh = sweepHigh, lastEvaluatedBar = bar_index, drawing = drawing)
+            array.push(level2FormingLiquidityLines, forming)
+    0
+
+f_updateLevel2FormingLiquidityLines() =>
+    if array.size(level2FormingLiquidityLines) > 0
+        for lineIndex = array.size(level2FormingLiquidityLines) - 1 to 0
+            FormingLiquidityLine forming = array.get(level2FormingLiquidityLines, lineIndex)
+            int outcome = bar_index > forming.lastEvaluatedBar ? f_formingLineOutcomeBetween(bar_index, bar_index, forming.level, forming.sweepHigh, false) : FORMING_LINE_PENDING
+            if outcome == FORMING_LINE_CONFIRMED
+                if not na(forming.drawing)
+                    line.delete(forming.drawing)
+                f_recordLevel2HistoricalLiquidityLine(forming.key, forming.olderPivotId, forming.newerPivotId, forming.olderPivotBar, forming.newerPivotBar, forming.level, forming.newerPivotLevel)
+                array.remove(level2FormingLiquidityLines, lineIndex)
+            else if outcome == FORMING_LINE_REMOVED
+                if not na(forming.drawing)
+                    line.delete(forming.drawing)
+                array.remove(level2FormingLiquidityLines, lineIndex)
+            else if bar_index > forming.lastEvaluatedBar
+                forming.lastEvaluatedBar := bar_index
+                array.set(level2FormingLiquidityLines, lineIndex, forming)
+    0
+
+f_matchLevel2Representatives() =>
+    array<int> representativeIds = array.new_int()
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            if not na(section.representativePivotId)
+                array.push(representativeIds, section.representativePivotId)
+    f_sortPivotIdsByCandle(representativeIds)
+    int representativeCount = array.size(representativeIds)
+    if representativeCount >= 2
+        array<bool> consumed = array.new_bool(representativeCount, false)
+        for newerPos = representativeCount - 1 to 1
+            if not array.get(consumed, newerPos)
+                int newerId = array.get(representativeIds, newerPos)
+                bool matched = false
+                for olderPos = newerPos - 1 to 0
+                    if not matched and not array.get(consumed, olderPos)
+                        int olderId = array.get(representativeIds, olderPos)
+                        if f_pairIsValid(olderId, newerId)
+                            f_registerLevel2LiquidityPair(olderId, newerId)
+                            array.set(consumed, olderPos, true)
+                            array.set(consumed, newerPos, true)
+                            matched := true
+    0
+
+f_deleteLevel2HistoricalLiquidityLine(HistoricalLiquidityLine liquidity) =>
+    if not na(liquidity.drawing)
+        line.delete(liquidity.drawing)
+    if not na(liquidity.idLabel)
+        label.delete(liquidity.idLabel)
+    0
+
+f_deleteLevel2FormingLiquidityLine(FormingLiquidityLine liquidity) =>
+    if not na(liquidity.drawing)
+        line.delete(liquidity.drawing)
+    0
+
+f_clearAllLevel2LiquidityLines() =>
+    if array.size(level2HistoricalLiquidityLines) > 0
+        for i = array.size(level2HistoricalLiquidityLines) - 1 to 0
+            HistoricalLiquidityLine liquidity = array.get(level2HistoricalLiquidityLines, i)
+            f_deleteLevel2HistoricalLiquidityLine(liquidity)
+            array.remove(level2HistoricalLiquidityLines, i)
+    if array.size(level2FormingLiquidityLines) > 0
+        for i = array.size(level2FormingLiquidityLines) - 1 to 0
+            FormingLiquidityLine liquidity = array.get(level2FormingLiquidityLines, i)
+            f_deleteLevel2FormingLiquidityLine(liquidity)
+            array.remove(level2FormingLiquidityLines, i)
+    0
+
 //=============================================================================
 // MAIN: BoS/CHoCH DETECTION AND SECTION LIFECYCLE
 //=============================================================================
+
+// Sections closed on the prior bar now include that bar's final pivot state.
+// Finalizing before scenarios makes the sealed Level 1 registry available to
+// this bar's scenario pass without exposing partially updated pivot state.
+if barstate.isconfirmed
+    f_finalizeClosedLiquiditySections()
 
 if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
     int effective = math.min(directionWindow, bar_index + 1)
@@ -761,7 +1204,7 @@ if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
     else if score < 0
         inferred := DIR_DOWN
     else
-        for absIndex = effective - 1 to 0
+        for absIndex = 0 to effective - 1
             int side = f_sideAt(absIndex)
             if side != 0
                 inferred := side > 0 ? DIR_UP : DIR_DOWN
@@ -772,6 +1215,8 @@ if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
     initialized := true
     dbgDirection := direction
 
+bool green = close > open
+bool red = close < open
 bool sectionDataChanged = false
 if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
     bool isBull = close > open
@@ -787,8 +1232,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             // never be used as an array index.
             if bosId >= 0 and bosId < array.size(chochTracks)
                 ChochTrack track = array.get(chochTracks, bosId)
-                if track.active and f_chochHunted(direction, track.level, huntModeInput)
-                    float newLevel = f_newChochLevel(direction, huntModeInput)
+                if track.active and f_chochHunted(direction, track.level)
+                    float newLevel = f_newChochLevel(direction)
                     if na(track.firstHuntCandleIndex)
                         track.firstHuntCandleIndex := bar_index
                     track.level := newLevel
@@ -831,19 +1276,19 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             direction := newDirection
             directionSinceIndex := bar_index
             dbgDirection := direction
-            f_clearIntArray(activeBosIds)
+            f_deactivateActiveBosTracks()
             bosPhase := PHASE_WAIT_PULLBACK
             formingStartIndex := na
             formingLevel := na
             formingLevelLastUpdatedIndex := na
             formingCompleteIndex := na
-            anchorIndex := bar_index + 1
+            anchorIndex := bar_index
             reversedNow := true
             f_closeActiveBosSections(bar_index)
             sectionDataChanged := true
 
     if not reversedNow and hasIndependentChoch and f_isOpposite(direction, isBull, isBear)
-        if f_chochHunted(direction, independentChochLevel, huntModeInput)
+        if f_chochHunted(direction, independentChochLevel)
             // See the matching iCHoCH branch above: close the live potential
             // section rather than constructing its historical window now.
             if not na(activePotentialBosSectionId)
@@ -876,7 +1321,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             formingLevel := na
             formingLevelLastUpdatedIndex := na
             formingCompleteIndex := na
-            anchorIndex := bar_index + 1
+            anchorIndex := bar_index
             reversedNow := true
             f_closeActiveBosSections(bar_index)
             sectionDataChanged := true
@@ -886,12 +1331,10 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             if f_isOpposite(direction, isBull, isBear)
                 int startScan = anchorIndex
                 int endScan = includePullbackInBosLevel ? bar_index : bar_index - 1
-                // With the boundary excluded, a first pullback cannot fall
-                // back to the previous boundary candle when pullbacks are
-                // excluded from this scan. Seed it from itself instead.
+                // If the first pullback is excluded, retain the structural
+                // anchor as the seed. Its wick is eligible for the next BoS.
                 if endScan < startScan
-                    startScan := bar_index
-                    endScan := bar_index
+                    endScan := startScan
                 float level = f_extremeValue(direction, startScan)
                 int levelIndex = startScan
                 if endScan > startScan
@@ -906,18 +1349,10 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 formingLevelLastUpdatedIndex := levelIndex
                 formingCompleteIndex := na
                 bosPhase := PHASE_FORMING
-                // A potential BoS uses the exact same start-bar rule as a
-                // confirmed one. This lets trailing candles participate now,
-                // before the confirmation candle is known.
-                if not na(activeIndependentChochSectionId)
-                    // A BoS is the next section after this iCHoCH, so the
-                    // iCHoCH's endpoint is the candle immediately before the
-                    // BoS start. Keep its ID while the potential level can
-                    // still move, so that endpoint remains exact.
-                    f_closeSection(activeIndependentChochSectionId, formingLevelLastUpdatedIndex - 1)
-                    independentChochBeforePotentialBosSectionId := activeIndependentChochSectionId
-                    activeIndependentChochSectionId := na
-                    sectionDataChanged := true
+                // A pending BoS owns its interval immediately, so sections
+                // never overlap. Keep the prior CHoCH track solely as the
+                // reversal reference until this BoS is replaced or removed.
+                f_closeActiveBosSections(formingLevelLastUpdatedIndex - 1)
                 activePotentialBosSectionId := f_addBosSection(formingLevelLastUpdatedIndex, false)
                 sectionDataChanged := true
 
@@ -925,14 +1360,15 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             if f_isResume(direction, isBull, isBear)
                 formingCompleteIndex := bar_index
                 bosPhase := PHASE_AWAIT_HUNT
-                if f_bosHunted(direction, formingLevel, huntModeInput)
+                if f_bosHunted(direction, formingLevel)
                     [chochLevel, chochIndex] = f_initialChoch(direction, formingLevelLastUpdatedIndex, bar_index)
-                    bool passFilter = true
-                    if minSwingPct > 0.0
-                        float swing = math.abs(formingLevel - chochLevel)
-                        float midpoint = (formingLevel + chochLevel) / 2.0
-                        passFilter := midpoint <= 0.0 or swing / midpoint * 100.0 >= minSwingPct
+                    bool passFilter = f_bosSwingPasses(formingLevel, chochLevel)
                     if passFilter
+                        if not na(activeIndependentChochSectionId)
+                            f_closeSection(activeIndependentChochSectionId, formingLevelLastUpdatedIndex - 1)
+                            activeIndependentChochSectionId := na
+                        f_closeActiveBosSections(formingLevelLastUpdatedIndex - 1)
+                        f_deactivateActiveBosTracks()
                         BosRec bos = BosRec.new(index = bosCounter, direction = direction, anchorIndex = anchorIndex, startIndex = formingStartIndex, level = formingLevel, levelLastUpdatedIndex = formingLevelLastUpdatedIndex, completeIndex = formingCompleteIndex, huntIndex = bar_index, state = BOS_CONFIRMED, hunted = true)
                         array.push(bosRecords, bos)
                         ChochTrack track = ChochTrack.new(bosIndex = bosCounter, candleIndex = chochIndex, level = chochLevel, firstHuntCandleIndex = na, direction = direction, active = true)
@@ -965,7 +1401,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                     formingLevel := na
                     formingLevelLastUpdatedIndex := na
                     formingCompleteIndex := na
-                    anchorIndex := bar_index + 1
+                    anchorIndex := bar_index
             else if f_isOpposite(direction, isBull, isBear)
                 float candidateLevel = direction == DIR_UP ? high : low
                 bool isBetterLevel = direction == DIR_UP ? candidateLevel > formingLevel : candidateLevel < formingLevel
@@ -980,14 +1416,15 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                     sectionDataChanged := true
 
         else if bosPhase == PHASE_AWAIT_HUNT
-            if f_bosHunted(direction, formingLevel, huntModeInput)
+            if f_bosHunted(direction, formingLevel)
                 [chochLevel, chochIndex] = f_initialChoch(direction, formingLevelLastUpdatedIndex, bar_index)
-                bool passFilter = true
-                if minSwingPct > 0.0
-                    float swing = math.abs(formingLevel - chochLevel)
-                    float midpoint = (formingLevel + chochLevel) / 2.0
-                    passFilter := midpoint <= 0.0 or swing / midpoint * 100.0 >= minSwingPct
+                bool passFilter = f_bosSwingPasses(formingLevel, chochLevel)
                 if passFilter
+                    if not na(activeIndependentChochSectionId)
+                        f_closeSection(activeIndependentChochSectionId, formingLevelLastUpdatedIndex - 1)
+                        activeIndependentChochSectionId := na
+                    f_closeActiveBosSections(formingLevelLastUpdatedIndex - 1)
+                    f_deactivateActiveBosTracks()
                     BosRec bos = BosRec.new(index = bosCounter, direction = direction, anchorIndex = anchorIndex, startIndex = formingStartIndex, level = formingLevel, levelLastUpdatedIndex = formingLevelLastUpdatedIndex, completeIndex = formingCompleteIndex, huntIndex = bar_index, state = BOS_CONFIRMED, hunted = true)
                     array.push(bosRecords, bos)
                     ChochTrack track = ChochTrack.new(bosIndex = bosCounter, candleIndex = chochIndex, level = chochLevel, firstHuntCandleIndex = na, direction = direction, active = true)
@@ -1020,7 +1457,7 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 formingLevel := na
                 formingLevelLastUpdatedIndex := na
                 formingCompleteIndex := na
-                anchorIndex := bar_index + 1
+                anchorIndex := bar_index
 
 // An open iCHoCH owns a visual section marker, so advance its right endpoint
 // with the same bar that supplies its active logical endpoint.
@@ -1029,12 +1466,28 @@ if barstate.isconfirmed and not na(activeIndependentChochSectionId)
     if activeIndependentChochSection.active and not na(activeIndependentChochSection.independentChochDrawing)
         line.set_x2(activeIndependentChochSection.independentChochDrawing, bar_index)
 
-// Scenario processing deliberately precedes bearish-pivot mutation. It sees
-// the most recent eligible bearish pivot state from the prior completed bar.
-bool green = close > open
-bool red = close < open
+//=============================================================================
+// CLOSED-BAR PIPELINE: SCENARIOS, LIQUIDITY REORDER, THEN PIVOTS
+//=============================================================================
+
 if barstate.isconfirmed
+    // Stage 1: Type 1 reads the pre-reorder confirmed-line registry.
+    f_openBullishScenarios(red)
+    f_openLevel2BullishScenarios(red)
     f_updateBullishScenarios(green, red)
+
+    // Stage 2: rebuild Level 1 and reconcile Level 2 before this candle's
+    // pivot transitions. Open scenarios retain their source snapshots.
+    int activeLiquiditySectionId = f_latestActiveLiquiditySectionId()
+    if not na(activeLiquiditySectionId)
+        f_rebuildLiquiditySection(activeLiquiditySectionId)
+    f_updateLevel2FormingLiquidityLines()
+    bool level2RepresentativesChanged = f_refreshLevel2Representatives()
+    if level2RepresentativesChanged
+        // Greedy matches can cascade beyond a replaced representative. A full
+        // rematch preserves global newest-to-oldest, non-overlapping pairing.
+        f_clearAllLevel2LiquidityLines()
+        f_matchLevel2Representatives()
 
 //=============================================================================
 // MAIN: PIVOT DETECTION
@@ -1043,13 +1496,8 @@ if barstate.isconfirmed
 bool pivotDataChanged = false
 
 // Bearish-pivot state supplies the confirmation levels for bullish scenarios.
+int createdBearishPivotIdThisBar = na
 if barstate.isconfirmed
-    if array.size(aliveBearishPivotIds) > 0
-        for alivePos = array.size(aliveBearishPivotIds) - 1 to 0
-            int pivotId = array.get(aliveBearishPivotIds, alivePos)
-            BearishPivot p = array.get(bearishCandidates, pivotId)
-            if bar_index > p.confirmedBar and f_highHunted(high, p.pivotHigh)
-                f_destroyBearishPivot(pivotId)
     if array.size(pendingBearishPivotIds) > 0
         for pendingPos = array.size(pendingBearishPivotIds) - 1 to 0
             int pivotId = array.get(pendingBearishPivotIds, pendingPos)
@@ -1076,7 +1524,7 @@ if barstate.isconfirmed
                     bool lowHunted = f_lowHunted(low, p.minLow)
                     bool highHunted = f_highHunted(high, p.maxHigh)
                     if highHunted and lowHunted
-                        confirm := sameCandleRule == "Low wins"
+                        confirm := green
                         invalidate := not confirm
                     else if lowHunted
                         confirm := true
@@ -1093,6 +1541,7 @@ if barstate.isconfirmed and red and bearGreenCount > 0
     int maxBar = high > bearGreenMax ? bar_index : bearGreenMaxBar
     BearishPivot p = BearishPivot.new(createdBar = bar_index, maxHigh = maxValue, minLow = bearGreenMin, runningMax = maxValue, runningMaxBar = maxBar, pivotHigh = na, pivotBar = na, state = PENDING, phase = WAIT_NEXT, confirmedBar = na)
     int pivotId = array.size(bearishCandidates)
+    createdBearishPivotIdThisBar := pivotId
     array.push(bearishCandidates, p)
     array.push(pendingBearishPivotIds, pivotId)
     if f_lowHunted(low, bearGreenMin)
@@ -1161,7 +1610,7 @@ if barstate.isconfirmed
                     bool highHunted = f_highHunted(high, p.maxHigh)
                     bool lowHunted = f_lowHunted(low, p.minLow)
                     if highHunted and lowHunted
-                        confirm := sameCandleRule == "High wins"
+                        confirm := red
                         invalidate := not confirm
                     else if highHunted
                         confirm := true
@@ -1215,19 +1664,16 @@ if barstate.isconfirmed
 // MAIN: LIQUIDITY-LINE DETECTION
 //=============================================================================
 
-if barstate.isconfirmed and (pivotDataChanged or sectionDataChanged) and array.size(liquiditySections) > 0
-    // Only a section that contains changed pivot state is re-evaluated. This
-    // preserves the historical result without replaying prior candles.
-    for sectionId = array.size(liquiditySections) - 1 to 0
-        LiquiditySection section = array.get(liquiditySections, sectionId)
-        if section.liquidityDirty
-            f_matchHistoricalSection(sectionId)
-
 if barstate.isconfirmed
-    f_updateFormingLiquidityLines()
-    // Open after line finalization so a line finalized and swept on this
-    // candle is still eligible. It cannot confirm until a later candle.
-    f_openBullishScenarios(red)
+    // Stage 3: pivot state transitions occurred above. Remove hunted bearish
+    // pivots only after Type 1 evaluation and liquidity reordering.
+    if array.size(aliveBearishPivotIds) > 0
+        for alivePos = array.size(aliveBearishPivotIds) - 1 to 0
+            int pivotId = array.get(aliveBearishPivotIds, alivePos)
+            BearishPivot p = array.get(bearishCandidates, pivotId)
+            if bar_index > p.confirmedBar and f_highHunted(high, p.pivotHigh)
+                f_destroyBearishPivot(pivotId)
+    f_resolveScenarioBearishPivots(createdBearishPivotIdThisBar, green)
 
 plot(showDebug ? dbgDirection : na, "Direction (1 up / -1 down)", display = display.data_window)
 plot(showDebug ? dbgLastBosLevel : na, "Last BOS level", display = display.data_window)
@@ -1242,10 +1688,12 @@ plot(showDebug ? array.size(independentChochRecords) : na, "iCHoCH records", dis
 plot(showDebug ? bosPhase : na, "BOS phase", display = display.data_window)
 plot(showDebug ? array.size(historicalLiquidityLines) : na, "Historical liquidity lines", display = display.data_window)
 plot(showDebug ? array.size(formingLiquidityLines) : na, "Forming liquidity lines", display = display.data_window)
+plot(showDebug ? array.size(level2HistoricalLiquidityLines) : na, "Level 2 historical liquidity lines", display = display.data_window)
+plot(showDebug ? array.size(level2FormingLiquidityLines) : na, "Level 2 forming liquidity lines", display = display.data_window)
 plot(showDebug ? f_bullishScenarioCount(0) : na, "Pending bullish scenarios", display = display.data_window)
 plot(showDebug ? f_bullishScenarioCount(1) : na, "Confirmed bullish scenarios", display = display.data_window)
-plot(showDebug ? f_bullishScenarioCount(2) : na, "Failed bullish scenarios", display = display.data_window)
-plot(showDebug ? nextHistoricalLineSequence - 1 : na, "Last historical line sequence", display = display.data_window)
+plot(showDebug ? f_bullishScenarioCount(2) : na, "Rejected bullish scenarios", display = display.data_window)
+plot(showDebug ? array.get(nextHistoricalLineSequenceRef, 0) - 1 : na, "Last historical line sequence", display = display.data_window)
 plot(showDebug ? array.size(liquiditySections) : na, "BoS / iCHoCH sections", display = display.data_window)
 plot(showDebug ? array.size(alivePivotIds) : na, "Alive pivots", display = display.data_window)
 plot(showDebug ? array.size(pendingBullishPivotIds) : na, "Potential bullish pivots", display = display.data_window)
