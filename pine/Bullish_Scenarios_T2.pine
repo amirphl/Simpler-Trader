@@ -149,7 +149,8 @@ type LiquiditySection
     line independentChochDrawing
     bool liquidityDirty
     // Active sections are recomputed on every completed candle. Once a
-    // section closes, its final reconstructed output is sealed permanently.
+    // section closes, its output is frozen while its boundaries stay unchanged.
+    // A retrospective structural origin can shorten and reconstruct it.
     bool liquidityFinalized
     int representativePivotId
     bool representativeDirty
@@ -617,7 +618,37 @@ f_drawIndependentChochLine(int absIndex, bool isBullish, int endIndex) =>
             drawing := line.new(x1 = absIndex, y1 = y, x2 = endIndex, y2 = y, xloc = xloc.bar_index, extend = extend.none, color = independentChochColor, style = line.style_dotted, width = chochMarkerWidth)
     drawing
 
+f_closeSection(int sectionId, int endBar) =>
+    if sectionId >= 0 and sectionId < array.size(liquiditySections)
+        LiquiditySection section = array.get(liquiditySections, sectionId)
+        if section.active or na(section.endBar) or section.endBar != endBar
+            section.liquidityFinalized := false
+        section.endBar := endBar
+        section.active := false
+        if not na(section.independentChochDrawing)
+            if endBar >= section.startBar
+                line.set_x2(section.independentChochDrawing, endBar)
+            else
+                // Two adjacent structural starts can leave an empty iCHoCH
+                // range; an empty logical range must have no visual marker.
+                line.delete(section.independentChochDrawing)
+                section.independentChochDrawing := na
+        // The reversal candle is processed by the pivot state machine later
+        // in this bar. Re-evaluate the final closed window after that update.
+        section.liquidityDirty := true
+        section.representativeDirty := true
+        array.set(liquiditySections, sectionId, section)
+
+f_claimLiquiditySectionStart(int startBar) =>
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            int priorEnd = section.active ? bar_index : section.endBar
+            if not na(priorEnd) and priorEnd >= section.startBar and priorEnd >= startBar
+                f_closeSection(sectionId, startBar - 1)
+
 f_addBosSection(int levelOriginBar, bool confirmedBos) =>
+    f_claimLiquiditySectionStart(levelOriginBar)
     int sectionId = array.size(liquiditySections)
     LiquiditySection section = LiquiditySection.new(id = sectionId, startBar = levelOriginBar, endBar = na, active = true, confirmedBos = confirmedBos, independentChochDrawing = na, liquidityDirty = true, liquidityFinalized = false, representativePivotId = na, representativeDirty = true)
     array.push(liquiditySections, section)
@@ -658,25 +689,6 @@ f_confirmBosSection(int sectionId) =>
             section.liquidityDirty := true
             section.representativeDirty := true
             array.set(liquiditySections, sectionId, section)
-
-f_closeSection(int sectionId, int endBar) =>
-    if sectionId >= 0 and sectionId < array.size(liquiditySections)
-        LiquiditySection section = array.get(liquiditySections, sectionId)
-        section.endBar := endBar
-        section.active := false
-        if not na(section.independentChochDrawing)
-            if endBar >= section.startBar
-                line.set_x2(section.independentChochDrawing, endBar)
-            else
-                // Two adjacent structural starts can leave an empty iCHoCH
-                // range; an empty logical range must have no visual marker.
-                line.delete(section.independentChochDrawing)
-                section.independentChochDrawing := na
-        // The reversal candle is processed by the pivot state machine later
-        // in this bar. Re-evaluate the final closed window after that update.
-        section.liquidityDirty := true
-        section.representativeDirty := true
-        array.set(liquiditySections, sectionId, section)
 
 // A newer pending or confirmed BoS closes the prior confirmed BoS section at
 // the candle before its own level-origin. The potential section is separate.
@@ -1435,7 +1447,8 @@ f_sortPivotIdsByCandle(array<int> pivotIds) =>
                 scanPos -= 1
 
 // The newest open section is provisional: recreate its complete line output
-// on every completed candle. A closed section runs this once, then is sealed.
+// on every completed candle. Revised closed windows rebuild before the new
+// owner and are sealed after pivots; unchanged frozen sections stay intact.
 f_rebuildLiquiditySection(int sectionId) =>
     LiquiditySection section = array.get(liquiditySections, sectionId)
     int sectionEnd = section.active ? bar_index : section.endBar
@@ -1467,6 +1480,14 @@ f_rebuildLiquiditySection(int sectionId) =>
         section.liquidityDirty := false
         array.set(liquiditySections, sectionId, section)
 
+f_rebuildDirtyClosedLiquiditySections() =>
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            bool provisional = not na(independentChochBeforePotentialBosSectionId) and sectionId == independentChochBeforePotentialBosSectionId
+            if not section.active and not section.liquidityFinalized and section.liquidityDirty and not provisional
+                f_rebuildLiquiditySection(sectionId)
+
 f_latestActiveLiquiditySectionId() =>
     int latestId = na
     if array.size(liquiditySections) > 0
@@ -1480,9 +1501,9 @@ f_finalizeClosedLiquiditySections() =>
     if array.size(liquiditySections) > 0
         for sectionId = 0 to array.size(liquiditySections) - 1
             LiquiditySection section = array.get(liquiditySections, sectionId)
-            // Wait one completed bar so the closing candle's pivot transitions
-            // are included before the section is sealed.
-            if not section.active and not section.liquidityFinalized and section.endBar < bar_index and (na(independentChochBeforePotentialBosSectionId) or sectionId != independentChochBeforePotentialBosSectionId)
+            // Called after this candle's pivot transitions, so sections can
+            // be sealed on their closing bar, including its final pivot state.
+            if not section.active and not section.liquidityFinalized and section.endBar <= bar_index and (na(independentChochBeforePotentialBosSectionId) or sectionId != independentChochBeforePotentialBosSectionId)
                 f_rebuildLiquiditySection(sectionId)
                 section := array.get(liquiditySections, sectionId)
                 section.liquidityFinalized := true
@@ -1665,12 +1686,6 @@ f_clearAllLevel2LiquidityLines() =>
 // MAIN: BoS/CHoCH DETECTION AND SECTION LIFECYCLE
 //=============================================================================
 
-// Sections closed on the prior bar now include that bar's final pivot state.
-// Finalizing before scenarios makes the sealed Level 1 registry available to
-// this bar's scenario pass without exposing partially updated pivot state.
-if barstate.isconfirmed
-    f_finalizeClosedLiquiditySections()
-
 if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
     int effective = math.min(directionWindow, bar_index + 1)
     int score = 0
@@ -1740,11 +1755,6 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             independentChochLevel := independentLevel
             independentChochCandleIndex := independentIndex
             independentChochDirection := newDirection
-            // The prior iCHoCH ends immediately before this iCHoCH's own
-            // structural start candle, not on its detection/hunt candle.
-            if not na(activeIndependentChochSectionId)
-                f_closeSection(activeIndependentChochSectionId, independentIndex - 1)
-                sectionDataChanged := true
             activeIndependentChochSectionId := f_addIndependentChochSection(independentIndex, newDirection == DIR_DOWN)
             independentChochBeforePotentialBosSectionId := na
             sectionDataChanged := true
@@ -1784,11 +1794,6 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             independentChochLevel := independentLevel
             independentChochCandleIndex := independentIndex
             independentChochDirection := newDirection
-            // Consecutive iCHoCHs share the same exclusive boundary rule as
-            // an iCHoCH followed by a BoS.
-            if not na(activeIndependentChochSectionId)
-                f_closeSection(activeIndependentChochSectionId, independentIndex - 1)
-                sectionDataChanged := true
             activeIndependentChochSectionId := f_addIndependentChochSection(independentIndex, newDirection == DIR_DOWN)
             independentChochBeforePotentialBosSectionId := na
             sectionDataChanged := true
@@ -1983,6 +1988,7 @@ if barstate.isconfirmed
 
     // Stage 2: rebuild Level 1 for the newest section, then reconcile Level 2.
     // The closed iCHoCH remains provisional while the BoS origin can move.
+    f_rebuildDirtyClosedLiquiditySections()
     if not na(independentChochBeforePotentialBosSectionId)
         f_rebuildLiquiditySection(independentChochBeforePotentialBosSectionId)
     int activeLiquiditySectionId = f_latestActiveLiquiditySectionId()
@@ -2211,6 +2217,7 @@ if barstate.isconfirmed
     f_resolveScenarioBearishPivots(createdBearishPivotIdThisBar, green)
     f_drawResolvedScenarioRegions()
     f_trimBullishZoneDrawings()
+    f_finalizeClosedLiquiditySections()
 
 plot(showDebug ? dbgDirection : na, "Direction (1 up / -1 down)", display = display.data_window)
 plot(showDebug ? dbgLastBosLevel : na, "Last BOS level", display = display.data_window)
