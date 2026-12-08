@@ -108,7 +108,7 @@ test("all structure engines reject a zero-midpoint swing when the filter is enab
 test("rich overlays retain the reviewed liquidity safeguards", () => {
   for (const name of ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {
     const source = readSource(name);
-    assert.match(source, /ambiguousLiquidityOutcome = input\.string\("Remove line"/);
+    if (name === "Bullish_Scenarios_T2.pine") assert.match(source, /ambiguousLiquidityOutcome = input\.string\("Remove line"/);
     assert.match(source, /not section\.liquidityFinalized and section\.endBar < bar_index/);
     assert.match(source, /if level2RepresentativesChanged\s*\n\s*\/\/[\s\S]*?f_clearAllLevel2LiquidityLines\(\)\s*\n\s*f_matchLevel2Representatives\(\)/);
     assert.doesNotMatch(source, /f_removeLevel2LiquidityPairsUsingPivot/);

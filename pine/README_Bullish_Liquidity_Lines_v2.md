@@ -25,7 +25,7 @@ Bullish pivots are pending, then confirmed or invalidated. A liquidity line is p
 
 A pair is valid only when its older pivot candle precedes the newer candle, the newer low is higher, the two candle ranges overlap, and its state sequence is `PENDING → ALIVE` or `ALIVE → ALIVE`. A newer pending pivot cannot be the second pivot.
 
-The required sweep high is the maximum high from the older pivot candle through the newer pivot candle, inclusive. If the newer pivot supplies that high, it counts as swept on that candle even under strict-touch mode. If the older low and required high are both hit on one candle, the shared ambiguity-policy input determines the outcome because OHLC cannot establish their intrabar order.
+The required sweep high is the maximum high from the older pivot candle through the newer pivot candle, inclusive. If the newer pivot supplies that high, it counts as swept on that candle even under strict-touch mode. If the older low and required high are both hunted on one candle, the line is invalidated.
 
 BoS sections begin at the BoS level-origin while it forms; iCHoCH sections begin at their structural candle. Sections are strictly non-overlapping: a newer pending BoS closes the preceding iCHoCH or confirmed BoS at the candle before the newer origin. A preceding iCHoCH stays provisional while the BoS origin can move; its endpoint, liquidity pairs, and representative are updated with that origin. Liquidity matching does not restrict bullish pivots by the structural direction of their section.
 
@@ -34,8 +34,6 @@ BoS sections begin at the BoS level-origin while it forms; iCHoCH sections begin
 Level 1 considers all eligible bullish pivots inside one BoS or iCHoCH section. It sorts them by actual pivot candle and performs a newest-to-oldest, non-overlapping greedy pairing pass.
 
 The newest open section is provisional: it is cleared and reconstructed on every completed candle. A closed section is reconstructed once on the next completed bar, after its closing candle's pivot transitions, and then frozen. An iCHoCH whose following BoS is unresolved is rebuilt provisionally until that BoS resolves, then finalized on the next completed bar. A pair that disappears and reappears while its section is open retains its Level 1 ID.
-
-Before a Level 1 line confirms, if its older pivot `P` was the newer pivot of another Level 1 line in the same section, that predecessor line is removed. This predecessor-pivot rule is derived again during every open-section rebuild; it is not a permanent global block and cannot depend on discovery order.
 
 ### Level 1 line lifecycle
 
@@ -47,7 +45,7 @@ From the newer pivot candle forward, the first decisive event determines the lin
 2. A high at or above the required sweep high arrives first: confirm the line.
 3. Neither happens: keep the line provisional (dashed) and continue evaluating it.
 
-If one candle reaches both levels, the default `Remove line` ambiguity policy removes it conservatively. The optional `Use candle direction` policy retains the legacy approximation: bullish means low-first and removes the line, bearish means high-first and confirms it, and a doji removes it. This input applies to both Level 1 and Level 2. When the newer pivot itself holds the required sweep high, that high counts as reached on the newer pivot candle; a simultaneous low uses the same selected ambiguity policy.
+If one candle hunts both levels, the line is invalidated. This applies to both Level 1 and Level 2. When the newer pivot itself holds the required sweep high, that high counts as reached on the newer pivot candle; a simultaneous low hunt invalidates the line.
 
 An active structural section is rebuilt on every closed bar because a pivot can move, become invalid, or alter the newest-to-oldest pairing. Consequently, a provisional Level 1 line may disappear, appear, or be replaced before its section closes. Final reconstruction is deferred to the next completed bar so the closing candle's final pivot state is included. The resulting lines are then sealed and no longer re-paired by later bars.
 
@@ -101,7 +99,7 @@ Doji candles break a partially built red/green sequence and return the scenario 
 
 ### Why an already-open scenario survives Level 1 revalidation
 
-Only a **confirmed** Level 1 line can open a scenario. However, that line can belong to the newest open structural section, whose Level 1 output is rebuilt on every closed bar. A subsequent rebuild may remove the line because a pivot moved or was invalidated, pairing changed, or the predecessor-pivot rule applied.
+Only a **confirmed** Level 1 line can open a scenario. However, that line can belong to the newest open structural section, whose Level 1 output is rebuilt on every closed bar. A subsequent rebuild may remove the line because a pivot moved or was invalidated, or pairing changed.
 
 Removing that visual/source-line record does not cancel a scenario that was already opened from it. The scenario is stored separately and never re-reads the Level 1 line registry to decide whether it remains valid. It continues using the snapshot captured at its opening—especially the stored liquidity level and source key—until it confirms or rejects. This preserves the fact that the line was valid and swept at the time the scenario began, while allowing the live open section to show its current revalidated liquidity structure.
 
@@ -109,7 +107,7 @@ The source key is also recorded as already used. Therefore a line with that same
 
 ## Inputs
 
-The script has separate **Level 1 liquidity lines** and **Level 2 liquidity lines** input groups. Each level independently controls visibility, width, confirmed color, pending/forming color, and ID-label color. The **Liquidity line arbitration** input controls ambiguous same-candle outcomes for both levels. Shared pivot, BoS/CHoCH, scenario, and debug inputs affect both levels.
+The script has separate **Level 1 liquidity lines** and **Level 2 liquidity lines** input groups. Each level independently controls visibility, width, confirmed color, pending/forming color, and ID-label color. Shared pivot, BoS/CHoCH, scenario, and debug inputs affect both levels.
 
 ## Limits
 

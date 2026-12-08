@@ -23,7 +23,6 @@ iconSize = iconSizeInput == "Small" ? size.small : iconSizeInput == "Normal" ? s
 
 directionWindow = input.int(3, "Initial direction window", minval = 1, group = "BoS sections")
 minSwingPct = input.float(0.0, "Minimum swing percent", step = 0.01, minval = 0.0, tooltip = "Uses the absolute midpoint of the BoS and CHoCH levels. Missing levels and a zero midpoint are rejected.", group = "BoS sections")
-ambiguousLiquidityOutcome = input.string("Remove line", "When sweep high and older-pivot low occur on one candle", options = ["Remove line", "Use candle direction"], tooltip = "OHLC cannot reveal intrabar event order. Remove line is conservative; candle direction uses the historical bullish-low-first/bearish-high-first approximation.", group = "Liquidity line arbitration")
 includePullbackInBosLevel = input.bool(true, "Include first pullback candle in BoS level scan", group = "BoS sections")
 chochMarkerLengthBars = input.int(1, "CHoCH marker length (bars)", minval = 1, maxval = 10, group = "BoS sections")
 markerOffsetTicks = input.int(6, "Marker vertical offset (ticks)", minval = 0, group = "BoS sections")
@@ -739,27 +738,6 @@ f_removeFormingLiquidityLineByKey(string key) =>
                     line.delete(forming.drawing)
                 array.remove(formingLiquidityLines, lineIndex)
 
-// Before confirming `exceptKey`, remove only predecessor lines in this same
-// section. The rule is deliberately derived during every active-zone rebuild:
-// it is never stored as a permanent global promotion.
-f_removePredecessorLiquidityLines(int sectionId, int promotedOlderPivotId, string exceptKey) =>
-    if array.size(formingLiquidityLines) > 0
-        for lineIndex = array.size(formingLiquidityLines) - 1 to 0
-            FormingLiquidityLine forming = array.get(formingLiquidityLines, lineIndex)
-            if forming.sectionId == sectionId and forming.key != exceptKey and forming.newerPivotId == promotedOlderPivotId
-                if not na(forming.drawing)
-                    line.delete(forming.drawing)
-                array.remove(formingLiquidityLines, lineIndex)
-    if array.size(historicalLiquidityLines) > 0
-        for lineIndex = array.size(historicalLiquidityLines) - 1 to 0
-            HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
-            if liquidity.sectionId == sectionId and liquidity.key != exceptKey and liquidity.newerPivotId == promotedOlderPivotId
-                if not na(liquidity.drawing)
-                    line.delete(liquidity.drawing)
-                if not na(liquidity.idLabel)
-                    f_deleteCategoryLabel(liquidityIdLabels, liquidity.idLabel)
-                array.remove(historicalLiquidityLines, lineIndex)
-
 f_rebuildLineLabelStacks() =>
     map.clear(lineLabelStackCountsByBar)
     if array.size(historicalLiquidityLines) > 0
@@ -816,9 +794,6 @@ f_formingLineOutcomeBetween(int startBar, int endBar, float olderPivotLow, float
                 bool highHunted = (forceHighAtStart and scanBar == startBar) or f_highHunted(f_highAt(scanBar), sweepHigh)
                 if lowHunted and highHunted
                     outcome := FORMING_LINE_REMOVED
-                    if ambiguousLiquidityOutcome == "Use candle direction"
-                        int side = f_sideAt(scanBar)
-                        outcome := side == DIR_DOWN ? FORMING_LINE_CONFIRMED : FORMING_LINE_REMOVED
                 else if lowHunted
                     outcome := FORMING_LINE_REMOVED
                 else if highHunted
@@ -841,7 +816,6 @@ f_registerLiquidityPair(int sectionId, int sectionEnd, int olderId, int newerId)
         bool newerPivotHuntsSweepHigh = f_highAt(newerBar) == sweepHigh
         int outcome = f_formingLineOutcomeBetween(newerBar, sectionEnd, level, sweepHigh, newerPivotHuntsSweepHigh)
         if outcome == FORMING_LINE_CONFIRMED
-            f_removePredecessorLiquidityLines(sectionId, olderId, key)
             f_recordHistoricalLiquidityLine(sectionId, key, olderId, newerId, olderBar, newerBar, level, newerPivotLevel)
         else if outcome == FORMING_LINE_PENDING
             line drawing = na
