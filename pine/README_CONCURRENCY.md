@@ -28,7 +28,7 @@ membership.
   - Evaluate current inactive/pending Type 2 records against the pre-reorder liquidity registry.
   - Preserve each record’s normal confirmation/invalidation behavior.
 
-- Level 1 liquidity for the latest active BoS/iCHoCH section rebuilds in stage 2, using the pre-pivot state for that candle. A section closed on the prior bar is finalized before the current bar's structure and scenario stages, so its closing-bar pivot transitions are included before sealing.
+- Level 1 liquidity for the latest active BoS/iCHoCH section rebuilds in stage 2, using the pre-pivot state for that candle. A section closed on the prior bar is finalized before the current bar's structure and scenario stages, so its closing-bar pivot transitions are included before sealing. A preceding iCHoCH stays provisional and is rebuilt in stage 2 until the following potential BoS resolves, because its endpoint can move.
 
 - Level 2 reorder support:
   - Every representative identity addition, removal, or replacement removes and recomputes the complete current Level 2 registry, including confirmed and forming records.

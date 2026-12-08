@@ -69,8 +69,8 @@ The candidate then follows one of three internal phases:
 
 | Phase | Behavior |
 | --- | --- |
-| `WAIT_NEXT` | The first subsequent green candle starts `GREEN_RUN`; if its high hunts the confirmation high, the candidate confirms immediately. A red candle moves it to `NORMAL`. A doji keeps it in `WAIT_NEXT`. |
-| `GREEN_RUN` | Further green candles can confirm the candidate when their high hunts the confirmation high. A red candle moves it to `NORMAL`. A doji leaves the phase unchanged. |
+| `WAIT_NEXT` | The first subsequent green candle starts `GREEN_RUN`; if its high hunts the confirmation high, the candidate confirms immediately. A red candle enters `NORMAL` and immediately confirms on a high hunt or invalidates on a low hunt; if both occur, invalidation wins. A doji keeps it in `WAIT_NEXT`. |
+| `GREEN_RUN` | Further green candles can confirm when their high hunts the confirmation high, unless the same candle also hunts the invalidation low. A red candle enters `NORMAL` and immediately confirms on a high hunt or invalidates on a low hunt; if both occur, invalidation wins. A doji leaves the phase unchanged. |
 | `NORMAL` | Every later candle checks both the confirmation high and invalidation low. This phase does not depend on candle color. |
 
 ### 2. Confirmation
@@ -87,10 +87,7 @@ A pending candidate confirms when its high condition wins. The script then:
 Once a candidate is in `NORMAL`, hunting its original `minLow` invalidates it. It is removed without drawing a marker.
 
 When one candle hunts both the confirmation high and invalidation low, the
-outcome is fixed by candle colour: a green candle invalidates the bullish
-candidate (low-first), while a red candle confirms it (high-first). A doji is
-conservatively invalidated. The bearish mirror applies the opposite outcome:
-green confirms; red and doji invalidate.
+bullish candidate is invalidated regardless of candle colour. Bearish candidates use the same both-level invalidation rule.
 
 ### 4. Hunting an alive pivot
 

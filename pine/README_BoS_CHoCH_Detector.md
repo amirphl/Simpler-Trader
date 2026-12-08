@@ -34,7 +34,7 @@ the highest high over the same range. The hunt candle is excluded.
 Only the newest confirmed BoS owns an active CHoCH track. A counter-direction
 wick that hunts it reverses the structure and creates an iCHoCH. An iCHoCH
 uses the counter-trend extreme before its reversal candle, extends while it is
-active, and closes immediately before the next iCHoCH or potential-BoS origin.
+active, and closes immediately before the next iCHoCH or potential-BoS origin. While that BoS forms, the endpoint follows any change to its level-origin.
 
 ## Inputs and limits
 

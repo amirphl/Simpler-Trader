@@ -2,6 +2,8 @@
 
 `Bullish_Liquidity_Lines_v2.pine` is a single TradingView Pine Script v6 overlay. It shares one bullish-pivot and market-structure engine, then computes two independent liquidity models with separate registries, IDs, colors, labels, and scenarios.
 
+Pivot IDs remain stored because liquidity lines and scenarios reference them. When pivot markers are enabled, hunted markers are reclaimed before allocating new ones; pivot markers, liquidity IDs, scenario markers, and (where applicable) zone markers have separate 500-label retention limits. The combined label allowance assumes the destination platform supports the higher declared limit.
+
 ## Chart output and styling
 
 - **Level 1** uses its own visibility, width, confirmed-line color, pending/forming-line color, and `L1 #id` midpoint-label color.
@@ -13,7 +15,7 @@
 
 The overlay deliberately renders broad structural context first and detailed liquidity later. BoS ranges are thick and slightly transparent; iCHoCH ranges are thin and dotted; Level 1 lines are wider and translucent; Level 2 lines are thin and opaque. Because liquidity lines are created after structural drawings, a thin liquidity line remains visible where it crosses a thicker background line.
 
-Line-ID labels and scenario labels each use a per-bar vertical stack, so multiple labels created at the same bar do not occupy exactly the same price coordinate. The overlay's pivot-marker lane defaults to 24 ticks from the candle, outside the default 12-tick standalone-pivot lane and 18-tick combined-structure lane. These defaults keep same-side pivot icons visible when the Pine scripts are used together.
+Line-ID labels and scenario labels each use a per-bar vertical stack, so multiple labels created at the same bar do not occupy exactly the same price coordinate. The overlay's pivot-marker lane defaults to 24 ticks from the candle, outside the default 12-tick lane shared by the standalone and combined pivot detectors. Adjust their offsets when using both together to keep their markers separate.
 
 TradingView controls object order **between separate indicators** according to the chart's indicator order; Pine cannot force that global z-order. When two scripts intentionally draw the identical level, keep the standalone structure detector above the liquidity overlay in the chart's indicator list. The default widths, transparency, line styles, and marker lanes still make the two drawings distinguishable in either order.
 
@@ -25,13 +27,13 @@ A pair is valid only when its older pivot candle precedes the newer candle, the 
 
 The required sweep high is the maximum high from the older pivot candle through the newer pivot candle, inclusive. If the newer pivot supplies that high, it counts as swept on that candle even under strict-touch mode. If the older low and required high are both hit on one candle, the shared ambiguity-policy input determines the outcome because OHLC cannot establish their intrabar order.
 
-BoS sections begin at the BoS level-origin while it forms; iCHoCH sections begin at their structural candle. Sections are strictly non-overlapping: a newer pending BoS closes an earlier confirmed BoS at the candle before the newer origin. Liquidity matching does not restrict bullish pivots by the structural direction of their section.
+BoS sections begin at the BoS level-origin while it forms; iCHoCH sections begin at their structural candle. Sections are strictly non-overlapping: a newer pending BoS closes the preceding iCHoCH or confirmed BoS at the candle before the newer origin. A preceding iCHoCH stays provisional while the BoS origin can move; its endpoint, liquidity pairs, and representative are updated with that origin. Liquidity matching does not restrict bullish pivots by the structural direction of their section.
 
 ## Level 1: within-section liquidity
 
 Level 1 considers all eligible bullish pivots inside one BoS or iCHoCH section. It sorts them by actual pivot candle and performs a newest-to-oldest, non-overlapping greedy pairing pass.
 
-The newest open section is provisional: it is cleared and reconstructed on every completed candle. A closed section is reconstructed once on the next completed bar, after its closing candle's pivot transitions, and then frozen. A pair that disappears and reappears while its section is open retains its Level 1 ID.
+The newest open section is provisional: it is cleared and reconstructed on every completed candle. A closed section is reconstructed once on the next completed bar, after its closing candle's pivot transitions, and then frozen. An iCHoCH whose following BoS is unresolved is rebuilt provisionally until that BoS resolves, then finalized on the next completed bar. A pair that disappears and reappears while its section is open retains its Level 1 ID.
 
 Before a Level 1 line confirms, if its older pivot `P` was the newer pivot of another Level 1 line in the same section, that predecessor line is removed. This predecessor-pivot rule is derived again during every open-section rebuild; it is not a permanent global block and cannot depend on discovery order.
 
@@ -67,7 +69,7 @@ Level 1 clears and rebuilds the newest active BoS/iCHoCH section on every comple
 
 The result is intentionally ordering-sensitive but not concurrent: scenarios first observe the previous line registry, reordering then changes the live registry, and current-bar pivot changes are processed last. A current-bar pivot confirmation, invalidation, move, or hunt therefore affects ordinary liquidity pairing on the next completed bar.
 
-For a section that closes on the current structural bar, Level 1 finalization is deferred until the next completed bar, before structure and scenario processing. The closing candle's pivot transitions are therefore included before the section is sealed. If that changes its representative, the following Level 2 pass performs a full rematch.
+For a section that closes on the current structural bar, Level 1 finalization is deferred until the next completed bar, before structure and scenario processing. A preceding iCHoCH remains provisional until its following potential BoS resolves. The closing candle's pivot transitions are therefore included before the section is sealed. If that changes its representative, the following Level 2 pass performs a full rematch.
 
 Removing a line deletes its visual line and ID label and removes its live association. It does not erase its key-to-sequence-ID mapping, so a later reappearing pair uses the same `L2 #id`. It also does not delete an already-pending Type 1 scenario. Conversely, a line added by reordering cannot open a Type 1 scenario until a later bar, because scenario opening occurs before reordering on the current bar.
 

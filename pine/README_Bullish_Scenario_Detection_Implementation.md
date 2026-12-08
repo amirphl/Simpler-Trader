@@ -47,8 +47,7 @@ When one candle both invalidates the linked bearish candidate by sweeping its hi
 - doji: reject (`BL1×` or `BL2×`).
 
 This scenario rule is separate from the detector's fixed candidate arbitration:
-for a bearish candidate, green confirms and red/doji invalidate when both its
-levels are hunted. The scenario cannot be left unresolved by candidate
+a bearish candidate is invalidated whenever both its levels are hunted. The scenario cannot be left unresolved by candidate
 arbitration.
 
 ## Existing independent confirmation path

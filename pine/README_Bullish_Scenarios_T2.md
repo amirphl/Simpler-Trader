@@ -2,6 +2,8 @@
 
 `Bullish_Scenarios_T2.pine` is a TradingView Pine Script v6 overlay. It implements one Type 2 bullish-zone state machine. The former Type 3 pivot-origin source feeds that same Type 2 state machine; there is no separate Type 3 confirmation sequence or visual treatment.
 
+Pivot IDs remain stored because liquidity lines and scenarios reference them. When pivot markers are enabled, hunted markers are reclaimed before allocating new ones; pivot markers, liquidity IDs, scenario markers, and (where applicable) zone markers have separate 500-label retention limits. The combined label allowance assumes the destination platform supports the higher declared limit.
+
 The overlay retains the existing bidirectional market-structure engine, bullish and bearish pivot detectors, Level 1 and Level 2 bullish liquidity lines, and Type 1 liquidity-line scenarios. Type 2 adds independent bullish zones without changing those source systems' own state transitions.
 
 All decisions are made on completed bars. This indicator is descriptive tooling only and is not a trading recommendation.
@@ -205,7 +207,7 @@ Full rematching is required because greedy matching consumes representatives fro
 
 - Do not interpret a same-bar line removal as proof that a pending Type 1 scenario was invalid: the scenario uses its captured liquidity level and source key until its own rules resolve it.
 - Do not expect a pivot confirmed or hunted on a bar to create, remove, or retarget a Type 2 zone until the next completed bar. This one-bar latency is intentional and prevents pivots and liquidity reordering from observing partially updated state.
-- A section that closes during market-structure processing is finalized at the start of the next completed bar. Its closing-bar pivot transitions are therefore included in the sealed Level 1 output before that next bar's scenarios run. If its representative changes, the subsequent Level 2 stage performs a full rematch.
+- A section that closes during market-structure processing is finalized at the start of the next completed bar. A preceding iCHoCH remains provisional and is rebuilt while the following potential BoS is unresolved; it is finalized on the next bar after resolution. Its closing-bar pivot transitions are therefore included in the sealed Level 1 output before that next bar's scenarios run. If its representative changes, the subsequent Level 2 stage performs a full rematch.
 - The visual registry is not the historical truth: drawings may be deleted by line rematching, zone invalidation/retirement, or TradingView object limits while the corresponding logical record remains stored.
 - Historical replay and real-time closed-bar operation follow the same order. Intrabar movements are intentionally ignored; only the completed bar's OHLC values participate in the stage decisions.
 
@@ -278,19 +280,15 @@ only controls creation order within itself.
 
 ### Object limits and removal
 
-The indicator declares TradingView maxima of 500 lines, 500 labels, and 500
-boxes. Logical records are retained separately from their drawings.
+The indicator declares limits of 500 lines, 2,000 labels, and 500 boxes for a platform that supports the higher label allowance. Logical records are retained separately from their drawings.
 
 - Type 2 performs an explicit box-budget trim after creation. If more than 500
   zone boxes are visible, it deletes boxes and active labels from the oldest visible
   zone records first. This does not change their logical state. Historical confirmation
-  labels are also subject to TradingView's overall label limit.
+  labels are subject to the zone-marker category limit.
 - Zone invalidation and inactive pivot-origin retirement delete their active box
   and label immediately; historical confirmation labels remain.
 - Level 1 open-section rebuilds and Level 2 rematching delete obsolete line
   objects and their line-ID labels. Pending Type 1 scenarios opened from a
   removed line retain their own label and snapshot.
-- Pine's label and line limits are shared by all features in this indicator.
-  The script does not maintain a universal FIFO budget for every label or
-  line, so the visible chart can omit older objects while their records remain
-  in arrays/maps.
+- Pivot markers, liquidity IDs, Type 1 scenario markers, and Type 2 zone markers each have an independent 500-label budget. Older labels in a category may be removed while their logical records remain. Lines and boxes retain their separate platform limits.
