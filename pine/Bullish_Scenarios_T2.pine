@@ -958,7 +958,16 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
             BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
             if scenario.state == 0 and bar_index > scenario.sweepBar
                 bool rejected = false
-                if scenario.phase == SCENARIO_WAIT_RED
+                // Follow the detector's first new candidate after the sweep;
+                // no separate scenario red-run/green-run prerequisite is needed.
+                if scenario.phase != SCENARIO_AWAIT_PIVOT and isRed and bearGreenCount > 0
+                    scenario.phase := SCENARIO_AWAIT_PIVOT
+                    scenario.pivotTriggerBar := bar_index
+                    if not na(scenario.sequenceLow) and f_lowHunted(low, scenario.sequenceLow)
+                        rejected := true
+                    if na(scenario.sequenceLow)
+                        scenario.sequenceLow := low
+                else if scenario.phase == SCENARIO_WAIT_RED
                     if isRed
                         scenario.phase := SCENARIO_RED_RUN
                         scenario.sequenceLow := low
@@ -974,12 +983,7 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
                 else if scenario.phase == SCENARIO_GREEN_RUN
                     if isGreen
                         scenario.sequenceLow := math.min(scenario.sequenceLow, low)
-                    else if isRed
-                        scenario.phase := SCENARIO_AWAIT_PIVOT
-                        scenario.pivotTriggerBar := bar_index
-                        if f_lowHunted(low, scenario.sequenceLow)
-                            rejected := true
-                    else
+                    else if not isRed
                         scenario.phase := SCENARIO_WAIT_RED
                         scenario.sequenceLow := na
                 // Once a bearish candidate is linked, lower-low arbitration is
@@ -999,7 +1003,7 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
                             f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "✓"), scenarioConfirmedColor, targetHigh + syminfo.mintick * offsetTicks)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
-// Resolve the candidate created by a scenario's own green-to-red transition.
+// Resolve the first new bearish candidate observed after the source sweep.
 // This runs after the mirrored bearish detector, so immediate confirmations are
 // visible and several scenarios may safely share the same candidate.
 f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
@@ -1011,7 +1015,9 @@ f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
                     scenario.linkedPivotId := createdPivotId
                 if not na(scenario.linkedPivotId)
                     BearishPivot pivot = array.get(bearishCandidates, scenario.linkedPivotId)
-                    bool lowSwept = f_lowHunted(low, scenario.sequenceLow)
+                    // Trigger-candle failures were checked before initialization
+                    // above. A newly initialized low cannot hunt itself in touch mode.
+                    bool lowSwept = bar_index > scenario.pivotTriggerBar and f_lowHunted(low, scenario.sequenceLow)
                     if pivot.state == INVALID
                         // A simultaneous lower-low conflict is directional:
                         // bullish means low then high (confirmation wins),

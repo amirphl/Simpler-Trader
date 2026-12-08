@@ -291,6 +291,49 @@ test("label categories retain independent quotas", async () => {
   }
 });
 
+test("liquidity scenarios follow the first new bearish candidate without an extra red/green run", async (t) => {
+  const cases = [
+    {label: "green sweep links the next candidate and confirms its high break", bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 15, 8.2, 14]], states: [0, 0, 1], linked: [0, 1, 1]},
+    {label: "touch mode does not reject the candle initializing the sequence low", touch: true, bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 15, 8.2, 14]], states: [0, 0, 1], linked: [0, 1, 1]},
+    {label: "touch mode still rejects a later candle touching the initialized low", touch: true, bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 13, 8.5, 10]], states: [0, 0, 2], linked: [0, 1, 1]},
+    {label: "linked candidate's low break rejects", bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 13, 7, 10]], states: [0, 0, 2], linked: [0, 1, 1]},
+    {label: "lower-low failure rejects while the candidate is still pending", bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 13, 8.2, 12]], states: [0, 0, 2], linked: [0, 1, 1]},
+    {label: "candidate's trigger candle rejects below the tracked low", bars: [[11, 12, 10, 10], [10, 11, 8, 9], [9, 12, 8.5, 11], [11, 12, 7, 10]], states: [0, 0, 2], linked: [0, 0, 0]},
+    {label: "red and green lows are retained before linking", bars: [[11, 12, 10, 10], [10, 11, 8, 9], [9, 13, 7, 12], [12, 12.5, 7.5, 11]], states: [0, 0, 0], linked: [0, 0, 1], lows: [8, 7, 7]},
+    {label: "an eligible prior bearish pivot can still confirm before linking", bars: [[11, 12, 10, 10], [10, 12, 8, 11], [11, 14, 9, 13]], states: [0, 1], linked: [0, 0], existingTarget: true},
+  ];
+  for (const name of richScriptNames) for (const sourceLevel of [1, 2]) {
+    for (const fixture of cases) await t.test(`${name}, Level ${sourceLevel}: ${fixture.label}`, async () => {
+      const pool = sourceLevel === 1 ? "historicalLiquidityLines" : "level2HistoricalLiquidityLines";
+      const resolved = fixture.states.at(-1) !== 0;
+      const bars = resolved ? [...fixture.bars, [100, 120, 1, 110]] : fixture.bars;
+      const context = await runPine(name, makeBars(bars), (source) => source
+        .replace('input.bool(false, "Touch counts as hunt"', `input.bool(${fixture.touch ? "true" : "false"}, "Touch counts as hunt"`)
+        .replace(
+        "    f_openBullishScenarios(red)",
+        `    if bar_index == 1\n        array.push(${pool}, HistoricalLiquidityLine.new(sequenceNumber = 1, key = "test-source", level = 9.0))\n${fixture.existingTarget ? "        array.push(bearishCandidates, BearishPivot.new(createdBar = 0, pivotHigh = 13.0, pivotBar = 0, state = ALIVE, confirmedBar = 0))\n        array.push(aliveBearishPivotIds, 0)\n" : ""}    f_openBullishScenarios(red)`,
+      ) + `
+float testState = na
+float testLinked = na
+float testLow = na
+if array.size(bullishScenarios) > 0
+    BullishScenario scenario = array.get(bullishScenarios, 0)
+    testState := scenario.state
+    testLinked := na(scenario.linkedPivotId) ? 0 : 1
+    testLow := scenario.sequenceLow
+plot(testState, "Test scenario state")
+plot(testLinked, "Test scenario linked")
+plot(testLow, "Test scenario low")
+`);
+      const values = (plot) => context.plots[plot].data.slice(1).map((v) => v.value);
+      const extend = (expected) => resolved ? [...expected, expected.at(-1)] : expected;
+      assert.deepEqual(values("Test scenario state"), extend(fixture.states));
+      assert.deepEqual(values("Test scenario linked"), extend(fixture.linked));
+      if (fixture.lows) assert.deepEqual(values("Test scenario low"), extend(fixture.lows));
+    });
+  }
+});
+
 for (const name of structureScriptNames.filter((name) => !richScriptNames.includes(name))) test(`${name}: open iCHoCH marker extends through the live candle`, async () => {
   const drawing = name === "BoS_CHoCH_Detector.pine" ? "independentDrawing" : "activeIndependentChochDrawing";
   const marker = `if not na(${drawing})\n    line.set_x2(${drawing}, bar_index)`;
