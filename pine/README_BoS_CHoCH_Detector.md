@@ -1,5 +1,7 @@
 # BoS / CHoCH Detector
 
+The purple iCHoCH line spans its region: while open it reaches the current candle, including the live candle; after closure it stays fixed at the region endpoint. Structural detection still advances only on completed candles. This applies to the standalone detector and both bullish/bearish combined pivot/structure detectors.
+
 [`BoS_CHoCH_Detector.pine`](BoS_CHoCH_Detector.pine) is the standalone,
 pivot-free version of the repository's bidirectional market-structure engine.
 It draws confirmed bullish and bearish BoS lines, their initial CHoCH markers,

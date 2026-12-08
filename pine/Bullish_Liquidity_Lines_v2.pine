@@ -583,6 +583,15 @@ f_addIndependentChochSection(int chochStartBar, bool isBullish) =>
     array.set(liquiditySections, sectionId, section)
     sectionId
 
+f_syncIndependentChochDrawings() =>
+    if array.size(liquiditySections) > 0
+        for sectionId = 0 to array.size(liquiditySections) - 1
+            LiquiditySection section = array.get(liquiditySections, sectionId)
+            if not na(section.independentChochDrawing)
+                int regionEnd = section.active ? bar_index : section.endBar
+                if not na(regionEnd) and regionEnd >= section.startBar
+                    line.set_x2(section.independentChochDrawing, regionEnd)
+
 f_setPotentialBosSectionStart(int sectionId, int levelOriginBar) =>
     if sectionId >= 0 and sectionId < array.size(liquiditySections)
         LiquiditySection section = array.get(liquiditySections, sectionId)
@@ -1484,12 +1493,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 formingCompleteIndex := na
                 anchorIndex := bar_index
 
-// An open iCHoCH owns a visual section marker, so advance its right endpoint
-// with the same bar that supplies its active logical endpoint.
-if barstate.isconfirmed and not na(activeIndependentChochSectionId)
-    LiquiditySection activeIndependentChochSection = array.get(liquiditySections, activeIndependentChochSectionId)
-    if activeIndependentChochSection.active and not na(activeIndependentChochSection.independentChochDrawing)
-        line.set_x2(activeIndependentChochSection.independentChochDrawing, bar_index)
+// Visual endpoints follow the current region even before this candle closes.
+f_syncIndependentChochDrawings()
 
 //=============================================================================
 // CLOSED-BAR PIPELINE: SCENARIOS, LIQUIDITY REORDER, THEN PIVOTS

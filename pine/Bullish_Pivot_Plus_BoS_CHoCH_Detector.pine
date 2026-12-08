@@ -785,9 +785,9 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 formingCompleteIndex := na
                 anchorIndex := bar_index
 
-// An open iCHoCH visually covers its complete live section. Its endpoint is
-// frozen above when the following BoS or iCHoCH obtains a start candle.
-if barstate.isconfirmed and not na(activeIndependentChochDrawing)
+// Extend the open iCHoCH marker through the live region endpoint.
+// Structural closing boundaries are still fixed on completed candles.
+if not na(activeIndependentChochDrawing)
     line.set_x2(activeIndependentChochDrawing, bar_index)
 
 //=============================================================================

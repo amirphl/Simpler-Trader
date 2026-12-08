@@ -291,6 +291,53 @@ test("label categories retain independent quotas", async () => {
   }
 });
 
+for (const name of structureScriptNames.filter((name) => !richScriptNames.includes(name))) test(`${name}: open iCHoCH marker extends through the live candle`, async () => {
+  const drawing = name === "BoS_CHoCH_Detector.pine" ? "independentDrawing" : "activeIndependentChochDrawing";
+  const marker = `if not na(${drawing})\n    line.set_x2(${drawing}, bar_index)`;
+  const context = await runPine(name, makeBars(Array.from({length: 5}, () => [10, 11, 9, 10])), (source) => source
+    .replaceAll("barstate.isconfirmed", "(bar_index < 4)")
+    .replace(marker, `
+var line testClosedDrawing = na
+if bar_index == 0 or bar_index == 3
+    ${drawing} := line.new(x1 = bar_index, y1 = low, x2 = bar_index, y2 = low)
+if bar_index == 2
+    line.set_x2(${drawing}, 2)
+    testClosedDrawing := ${drawing}
+    ${drawing} := na
+${marker}
+plot(not na(${drawing}) ? line.get_x2(${drawing}) : na, "Test open end")
+plot(not na(testClosedDrawing) ? line.get_x2(testClosedDrawing) : na, "Test closed end")
+`));
+  const ends = context.plots["Test open end"].data.map((v) => v.value);
+  assert.deepEqual(ends.slice(0, 2), [0, 1]);
+  assert.deepEqual(ends.slice(3), [3, 4]);
+  assert.deepEqual(context.plots["Test closed end"].data.slice(2).map((v) => v.value), [2, 2, 2]);
+});
+
+for (const name of richScriptNames) test(`${name}: iCHoCH marker reaches the live region end and freezes when closed`, async () => {
+  const bars = makeBars(Array.from({length: 5}, () => [10, 11, 9, 10]));
+  const context = await runPine(name, bars, (source) => source
+    .replaceAll("barstate.isconfirmed", "(bar_index < 4)")
+    .replace("// Visual endpoints follow the current region even before this candle closes.", `
+if bar_index == 0
+    activeIndependentChochSectionId := f_addIndependentChochSection(0, false)
+if bar_index == 2
+    f_closeSection(activeIndependentChochSectionId, 1)
+    activeIndependentChochSectionId := f_addIndependentChochSection(2, false)
+// Visual endpoints follow the current region even before this candle closes.
+`) + `
+LiquiditySection testOpen = array.get(liquiditySections, activeIndependentChochSectionId)
+float testClosedEnd = na
+if array.size(liquiditySections) > 1
+    LiquiditySection testClosed = array.get(liquiditySections, 0)
+    testClosedEnd := line.get_x2(testClosed.independentChochDrawing)
+plot(line.get_x2(testOpen.independentChochDrawing), "Test open marker end")
+plot(testClosedEnd, "Test closed marker end")
+`);
+  assert.deepEqual(context.plots["Test open marker end"].data.map((v) => v.value), [0, 1, 2, 3, 4]);
+  assert.deepEqual(context.plots["Test closed marker end"].data.slice(2).map((v) => v.value), [1, 1, 1]);
+});
+
 test("potential BoS closes and updates the preceding iCHoCH section", async (t) => {
   const bars = makeVariedBars(1500);
   for (const name of ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {

@@ -279,7 +279,9 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
             formingComplete := na
             anchorIndex := bar_index
 
-if barstate.isconfirmed and not na(independentDrawing)
+// Extend the open iCHoCH marker through the live region endpoint.
+// Structural closing boundaries are still fixed on completed candles.
+if not na(independentDrawing)
     line.set_x2(independentDrawing, bar_index)
 
 plot(showDebug ? direction : na, "Direction (1 up / -1 down)", display = display.data_window)
