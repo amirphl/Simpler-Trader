@@ -11,10 +11,10 @@ for TradingView Pine Editor compilation or TradingView replay validation.
 
 `f_formingLineOutcomeBetween` in `Bullish_Liquidity_Lines_v2.pine` and
 `Bullish_Scenarios_T2.pine` cannot infer the intrabar order when one candle
-reaches both the sweep high and older-pivot low. Both scripts now expose a
-shared `When sweep high and older-pivot low occur on one candle` input.
+reaches both the sweep high and older-pivot low. Both scripts remove ambiguous lines by default. The Type 2 overlay also exposes a
+`When sweep high and older-pivot low occur on one candle` input.
 
-The default `Remove line` policy is conservative and does not claim to know the
+The default remove-line policy is conservative and does not claim to know the
 intrabar path. `Use candle direction` retains the legacy approximation:
 bullish means low-first, bearish means high-first, and a doji removes the line.
 This choice applies to Level 1 and Level 2.
@@ -34,11 +34,16 @@ immutable source snapshots.
 ### Closing-bar pivot transitions in sealed Level 1 sections
 
 A section closed during market-structure processing is no longer sealed before
-that candle's pivot pass. Final reconstruction is deferred until the next
-completed bar, before structure and scenario evaluation. Closing-bar pivot
+that candle's pivot pass. Final reconstruction runs on the same completed bar after pivot processing. Closing-bar pivot
 confirmation, invalidation, movement, and hunts can therefore participate in
 the final Level 1 output. The refreshed representative triggers a full Level 2
-rematch later in that bar if its identity changed.
+rematch in the following bar's Level 2 pass if its identity changed.
+
+### Retrospective iCHoCH ownership and shared Level 1 endpoints
+
+The new iCHoCH could start retrospectively inside an abandoned potential-BoS section, while that older section was closed at the detection candle and retained its frozen pairing. Both windows then selected the same pivots independently, producing connected Level 1 chains despite per-section consumption checks.
+
+Both liquidity overlays now reconcile every new section origin against all prior windows. Overlapping windows are truncated; empty ones retain stable IDs but no lines, representative, or iCHoCH marker. Revised closed windows rebuild before the active section and Level 2 refresh, then finalize after pivots on the same bar. Previously opened scenario snapshots and line-key identity maps survive source cleanup. Regression coverage includes full/partial replacement, multiple frozen predecessors, purple-marker cleanup, Level 2 representative changes, snapshot preservation, and section/endpoint uniqueness on every bar of a 3,000-candle run for each overlay.
 
 ### Swing-filter denominator and missing CHoCH levels
 
@@ -95,10 +100,12 @@ sufficient.
 
 ### Drawing and registry retention
 
-TradingView enforces the declared 500-object limits. Type 2 zone drawings have
-an explicit visible-box trim, and standalone pivot scripts retain a bounded
-marker set. Other BoS/CHoCH, liquidity-line, scenario, and confirmation labels
-still rely on platform limits. The richer overlays also retain historical
+Lines, labels, and boxes have separate drawing limits. Type 1 regions and Type 2
+zones share an explicit 500-box FIFO budget, and standalone pivot scripts retain
+a bounded marker set. The richer overlays retain each label category separately, but all categories
+share the declared 500-label rendering limit supported by local Vela. Category
+caps are not additive reservations; dense charts may lose older labels. Structural and liquidity lines still rely on platform limits.
+The richer overlays also retain historical
 records and identity maps without a lifecycle cap, so drawings can disappear
 while logical records remain. Dense, long-history charts need stress testing.
 
@@ -123,9 +130,15 @@ checks all variants, but a canonical source or generator would reduce drift.
   bars, including dojis.
 - Initial-direction tie fixtures for all five structure engines.
 - Enabled swing-filter fixtures with a zero midpoint for all five engines.
-- Static regression checks for full Level 2 rematching, deferred section
+- Static regression checks for full Level 2 rematching, same-bar section
   finalization, historical bounds, current documentation filenames, and local
   chart script coverage.
+- Shared Type 1 fixtures for both overlays and both liquidity levels: first-new
+  candidate linking, low tracking, candidate resolution, prior-pivot confirmation,
+  and resolved-region bounds and freezing.
+- Same-bar finalization and unresolved-iCHoCH fixtures for both overlays.
+- Mixed Type 1/Type 2 box-budget eviction, preserving logical states and
+  removing evicted zone labels without reviving old rectangles.
 - `git diff --check` for whitespace errors.
 
 ## Verification still required in TradingView
