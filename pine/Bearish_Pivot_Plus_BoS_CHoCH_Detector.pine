@@ -61,9 +61,8 @@ showDebug = input.bool(false, "Show debug values in Data Window")
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt")
 aliveColor = input.color(color.red, "Alive pivot color")
 deadColor = input.color(color.lime, "Dead pivot color")
-// Keep combined-detector pivot icons outside the standalone pivot detector's
-// default lane when both indicators are added to the same chart.
-offsetTicks = input.int(18, "Icon offset ticks", minval = 0, tooltip = "Vertical marker lane for this combined detector.")
+// Match the standalone detector by default; adjust when overlaying both.
+offsetTicks = input.int(12, "Icon offset ticks", minval = 0, tooltip = "Vertical marker lane; use a different value when overlaying another bearish-pivot script.")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"])
 
 iconSize = iconSizeInput == "Small" ? size.small : iconSizeInput == "Normal" ? size.normal : iconSizeInput == "Huge" ? size.huge : size.large
@@ -90,6 +89,7 @@ int INVALID = 3
 int WAIT_NEXT = 0
 int RED_RUN = 1
 int NORMAL = 3
+int MAX_MARKERS = 500
 
 //=============================================================================
 // TYPES
@@ -135,8 +135,10 @@ var array<BosRec> bosRecords = array.new<BosRec>()
 var array<ChochTrack> chochTracks = array.new<ChochTrack>()
 var array<int> activeBosIds = array.new_int()
 
-var array<Pivot> candidates = array.new<Pivot>()
-var array<int> alivePivots = array.new_int()
+var array<Pivot> pendingPivots = array.new<Pivot>()
+var array<Pivot> alivePivots = array.new<Pivot>()
+var array<label> liveMarkers = array.new_label()
+var array<label> retiredMarkers = array.new_label()
 
 var bool initialized = false
 var int direction = na
@@ -373,36 +375,56 @@ f_pivotHighHunted(float h, float level) =>
 f_pivotLowHunted(float l, float level) =>
     touchCountsAsHunt ? l <= level : l < level
 
-f_removePivotId(array<int> values, int value) =>
-    if array.size(values) > 0
-        for i = array.size(values) - 1 to 0
-            if array.get(values, i) == value
-                array.remove(values, i)
+f_removeLabel(array<label> markers, label target) =>
+    if array.size(markers) > 0
+        for i = array.size(markers) - 1 to 0
+            if array.get(markers, i) == target
+                array.remove(markers, i)
 
-f_confirmPivot(int idx) =>
-    Pivot p = array.get(candidates, idx)
+f_reclaimRetiredMarkerSlots() =>
+    while array.size(liveMarkers) + array.size(retiredMarkers) >= MAX_MARKERS and array.size(retiredMarkers) > 0
+        label oldestRetiredMarker = array.shift(retiredMarkers)
+        label.delete(oldestRetiredMarker)
+
+//=============================================================================
+// CONFIRM PIVOT
+//=============================================================================
+
+f_confirmPending(int pendingIndex) =>
+    Pivot p = array.get(pendingPivots, pendingIndex)
     if p.state == PENDING
         p.state := ALIVE
         p.pivotHigh := p.runningMax
         p.pivotBar := p.runningMaxBar
         p.confirmedBar := bar_index
-        p.marker := label.new(x = p.pivotBar, y = p.pivotHigh + syminfo.mintick * offsetTicks, text = "▼", xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = aliveColor, size = iconSize)
-        f_removePivotId(alivePivots, idx)
-        array.push(alivePivots, idx)
-        array.set(candidates, idx, p)
+        f_reclaimRetiredMarkerSlots()
+        if array.size(liveMarkers) + array.size(retiredMarkers) < MAX_MARKERS
+            p.marker := label.new(x = p.pivotBar, y = p.pivotHigh + syminfo.mintick * offsetTicks, text = "▼", xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = aliveColor, size = iconSize)
+            array.push(liveMarkers, p.marker)
+        array.remove(pendingPivots, pendingIndex)
+        array.push(alivePivots, p)
 
-f_invalidatePivot(int idx) =>
-    Pivot p = array.get(candidates, idx)
-    p.state := INVALID
-    array.set(candidates, idx, p)
+//=============================================================================
+// INVALIDATE CANDIDATE
+//=============================================================================
 
-f_destroyPivot(int idx) =>
-    Pivot p = array.get(candidates, idx)
+f_invalidatePending(int pendingIndex) =>
+    array.remove(pendingPivots, pendingIndex)
+
+//=============================================================================
+// DESTROY ALIVE PIVOT
+//=============================================================================
+
+f_destroyAlive(int aliveIndex) =>
+    Pivot p = array.get(alivePivots, aliveIndex)
     if p.state == ALIVE
         p.state := DEAD
-        label.set_text(p.marker, "×")
-        label.set_textcolor(p.marker, deadColor)
-        array.set(candidates, idx, p)
+        if not na(p.marker)
+            label.set_text(p.marker, "×")
+            label.set_textcolor(p.marker, deadColor)
+            f_removeLabel(liveMarkers, p.marker)
+            array.push(retiredMarkers, p.marker)
+        array.remove(alivePivots, aliveIndex)
 
 // NOTE: f_resetFormation was removed — Pine Script does not allow a
 // user-defined function to modify global-scope variables (CE10088), so
@@ -433,7 +455,7 @@ if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
                 inferred := DIR_DOWN
                 break
     direction := inferred
-    directionSinceIndex := effective - 1
+    directionSinceIndex := bar_index - effective + 1
     anchorIndex := directionSinceIndex
     initialized := true
     dbgDirection := direction
@@ -778,22 +800,18 @@ bool green = close > open
 bool red = close < open
 
 if barstate.isconfirmed
-    // Hunt every confirmed bearish pivot as soon as a later candle crosses its
-    // high. Candle colour is deliberately irrelevant to a liquidity hunt.
+    // 1) Destroy old pivots as soon as price crosses their high from below.
+    // Candle colour is irrelevant to a liquidity hunt.
     if array.size(alivePivots) > 0
         for i = array.size(alivePivots) - 1 to 0
-            int idx = array.get(alivePivots, i)
-            Pivot p = array.get(candidates, idx)
+            Pivot p = array.get(alivePivots, i)
             if bar_index > p.confirmedBar and f_pivotHighHunted(high, p.pivotHigh)
-                f_destroyPivot(idx)
-                array.remove(alivePivots, i)
+                f_destroyAlive(i)
 
-    // Let potential pivots update their running high and transition through
-    // confirmation/invalidation. Persist local changes before a helper changes
-    // the record state, avoiding a stale PENDING write over ALIVE/INVALID.
-    if array.size(candidates) > 0
-        for i = array.size(candidates) - 1 to 0
-            Pivot p = array.get(candidates, i)
+    // 2) Process pending candidates.
+    if array.size(pendingPivots) > 0
+        for i = array.size(pendingPivots) - 1 to 0
+            Pivot p = array.get(pendingPivots, i)
             if p.state == PENDING and bar_index > p.createdBar
                 if high > p.runningMax
                     p.runningMax := high
@@ -802,49 +820,74 @@ if barstate.isconfirmed
                 bool confirm = false
                 bool invalidate = false
 
-                if p.phase == WAIT_NEXT
-                    if red
-                        p.phase := RED_RUN
-                        if f_pivotLowHunted(low, p.minLow)
-                            confirm := true
-                    else if green
-                        p.phase := NORMAL
-                else if p.phase == RED_RUN
-                    if red
-                        if f_pivotLowHunted(low, p.minLow)
-                            confirm := true
-                    else if green
-                        p.phase := NORMAL
-                else if p.phase == NORMAL
-                    bool lowHunted = f_pivotLowHunted(low, p.minLow)
-                    bool highHunted = f_pivotHighHunted(high, p.maxHigh)
-                    if highHunted and lowHunted
-                        if green
-                            confirm := true
-                        else
+                // Both levels on one candle always invalidate the candidate.
+                if f_pivotHighHunted(high, p.maxHigh) and f_pivotLowHunted(low, p.minLow)
+                    invalidate := true
+                else
+                    if p.phase == WAIT_NEXT
+                        if red
+                            p.phase := RED_RUN
+                            if f_pivotLowHunted(low, p.minLow)
+                                confirm := true
+                        else if green
+                            p.phase := NORMAL
+                            // The first green candle can resolve the candidate too.
+                            if f_pivotLowHunted(low, p.minLow)
+                                confirm := true
+                            else if f_pivotHighHunted(high, p.maxHigh)
+                                invalidate := true
+                    else if p.phase == RED_RUN
+                        if red
+                            if f_pivotLowHunted(low, p.minLow)
+                                confirm := true
+                        else if green
+                            p.phase := NORMAL
+                            // The first green candle can resolve the candidate too.
+                            if f_pivotLowHunted(low, p.minLow)
+                                confirm := true
+                            else if f_pivotHighHunted(high, p.maxHigh)
+                                invalidate := true
+                    else if p.phase == NORMAL
+                        bool lo = f_pivotLowHunted(low, p.minLow)
+                        bool hi = f_pivotHighHunted(high, p.maxHigh)
+                        if hi and lo
                             invalidate := true
-                    else if lowHunted
-                        confirm := true
-                    else if highHunted
-                        invalidate := true
+                        else if lo
+                            confirm := true
+                        else if hi
+                            invalidate := true
 
-                array.set(candidates, i, p)
+                // Persist running-high and phase updates before a helper changes
+                // the state, so a stale local PENDING record cannot overwrite
+                // a newly ALIVE/INVALID pivot.
+                array.set(pendingPivots, i, p)
+
                 if confirm
-                    f_confirmPivot(i)
+                    f_confirmPending(i)
                 else if invalidate
-                    f_invalidatePivot(i)
+                    f_invalidatePending(i)
 
-// Green sequence followed by red: create a new potential bearish pivot.
+//=============================================================================
+// 3) CREATE NEW CANDIDATE
+// GREEN sequence + RED
+// max = GREEN + RED
+// min = preceding RED sequence + GREEN
+//=============================================================================
+
 if barstate.isconfirmed and red and greenCount > 0
     float maxValue = math.max(greenMax, high)
     int maxBar = high > greenMax ? bar_index : greenMaxBar
     Pivot p = Pivot.new(createdBar = bar_index, maxHigh = maxValue, maxHighBar = maxBar, minLow = greenMin, runningMax = maxValue, runningMaxBar = maxBar, pivotHigh = na, pivotBar = na, state = PENDING, phase = WAIT_NEXT, confirmedBar = na, marker = na)
-    int idx = array.size(candidates)
-    array.push(candidates, p)
+    int pendingIndex = array.size(pendingPivots)
+    array.push(pendingPivots, p)
 
-    // A trigger-red candle may confirm the new pivot immediately.
+    // Immediate trigger-red confirmation.
     if f_pivotLowHunted(low, greenMin)
-        f_confirmPivot(idx)
+        f_confirmPending(pendingIndex)
+
+//=============================================================================
+// 4) UPDATE SEQUENCES
+//=============================================================================
 
 if barstate.isconfirmed
     if green
@@ -882,4 +925,4 @@ plot(showDebug ? array.size(activeBosIds) : na, "Active BOS count", display = di
 plot(showDebug ? phase : na, "Phase", display = display.data_window)
 plot(showDebug ? greenCount : na, "Green sequence length", display = display.data_window)
 plot(showDebug ? array.size(alivePivots) : na, "Alive pivots", display = display.data_window)
-plot(showDebug ? array.size(candidates) : na, "All pivot candidates", display = display.data_window)
+plot(showDebug ? array.size(pendingPivots) : na, "Pending pivots", display = display.data_window)
