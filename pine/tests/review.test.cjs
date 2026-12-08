@@ -9,6 +9,7 @@ const scriptNames = fs
   .readdirSync(pineDir)
   .filter((name) => name.endsWith(".pine"))
   .sort();
+const richScriptNames = ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"];
 const structureScriptNames = scriptNames.filter((name) => !name.includes("Pivot_Detection"));
 
 function readSource(name) {
@@ -118,6 +119,15 @@ test("rich overlays retain the reviewed liquidity safeguards", () => {
   }
 });
 
+test("indicator drawing declarations stay within local Vela's supported limits", () => {
+  for (const name of scriptNames) {
+    const source = readSource(name);
+    for (const match of source.matchAll(/\b(max_labels_count|max_lines_count|max_boxes_count)\s*=\s*(\d+)/g)) {
+      assert.ok(Number(match[2]) >= 1 && Number(match[2]) <= 500, `${name}: ${match[1]}=${match[2]} exceeds Vela's supported range`);
+    }
+  }
+});
+
 test("historical access helpers enforce Pine's 5000-bar window", () => {
   for (const name of structureScriptNames) {
     const source = readSource(name);
@@ -136,7 +146,6 @@ test("the local chart lists every Pine script and documentation uses current fil
     assert.doesNotMatch(readSource(name), /Bullish_Scenarios_T2_T3\.pine/);
   }
 });
-
 
 test("Type 2 zone entry respects the configured touch policy", () => {
   const source = readSource("Bullish_Scenarios_T2.pine");

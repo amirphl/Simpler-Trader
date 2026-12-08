@@ -1,5 +1,5 @@
 //@version=6
-indicator("Type 2 Bullish Scenarios", overlay = true, max_lines_count = 500, max_labels_count = 2000, max_boxes_count = 500)
+indicator("Type 2 Bullish Scenarios", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
 
 // Level 1 matches eligible bullish pivots inside a section; Level 2 matches
 // representatives across sections. A potential BoS opens at its level origin,
@@ -12,11 +12,11 @@ indicator("Type 2 Bullish Scenarios", overlay = true, max_lines_count = 500, max
 //=============================================================================
 
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt", group = "Pivot detection")
-showPivotMarkers = input.bool(false, "Show pivot markers", group = "Pivot detection")
+showPivotMarkers = input.bool(true, "Show pivot markers", group = "Pivot detection")
 aliveColor = input.color(color.lime, "Alive pivot color", group = "Pivot detection")
 deadColor = input.color(color.red, "Dead pivot color", group = "Pivot detection")
-// The liquidity overlay is normally used beside the standalone pivot and
-// structure indicators, so it owns the outermost bullish-marker lane.
+// Keep this overlay's pivot markers in the outermost bullish-marker lane
+// when standalone pivot or structure indicators are also displayed.
 offsetTicks = input.int(24, "Icon offset ticks", minval = 0, tooltip = "Vertical pivot-marker lane for this overlay; defaults outside the other Pine scripts' lanes.", group = "Pivot detection")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"], group = "Pivot detection")
 iconSize = iconSizeInput == "Small" ? size.small : iconSizeInput == "Normal" ? size.normal : iconSizeInput == "Huge" ? size.huge : size.large
