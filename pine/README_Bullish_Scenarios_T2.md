@@ -2,7 +2,7 @@
 
 `Bullish_Scenarios_T2.pine` is a TradingView Pine Script v6 overlay. It implements one Type 2 bullish-zone state machine. The former Type 3 pivot-origin source feeds that same Type 2 state machine; there is no separate Type 3 confirmation sequence or visual treatment.
 
-Pivot IDs remain stored because liquidity lines and scenarios reference them. When pivot markers are enabled, hunted markers are reclaimed before allocating new ones; pivot markers, liquidity IDs, scenario markers, and (where applicable) zone markers have separate 500-label retention limits. The combined label allowance assumes the destination platform supports the higher declared limit.
+Pivot IDs remain stored because liquidity lines and scenarios reference them. When pivot markers are enabled, hunted markers are reclaimed before allocating new ones; pivot markers, liquidity IDs, scenario markers, and (where applicable) zone markers have category retention caps of 500. These caps share the indicator's total 500-label rendering limit; they do not add together. On dense charts the renderer may remove older labels while their logical records remain.
 
 The overlay retains the existing bidirectional market-structure engine, bullish and bearish pivot detectors, Level 1 and Level 2 bullish liquidity lines, and Type 1 liquidity-line scenarios. Type 2 adds independent bullish zones without changing those source systems' own state transitions.
 
@@ -144,6 +144,10 @@ Scenario creation and evaluation occur before the current candle reorders liquid
 
 The subsequent liquidity reorder may remove a line that opened a Type 1 scenario. That pending Type 1 scenario retains its immutable source snapshot and continues normally. It is never cancelled, rebound, or relabelled by the reorder.
 
+### Retrospective section ownership
+
+A new structural section claims its suffix from its actual origin candle. Every older overlapping section is truncated, including frozen potential BoS sections that the new iCHoCH replaces. Empty sections keep their IDs but have no Level 1 output, Level 2 representative, or iCHoCH marker. During liquidity reordering, revised closed windows rebuild before the active section and Level 2 refresh, so obsolete pair keys cannot suppress replacement pairs. They finalize again after pivots on that same completed bar. Unchanged frozen windows stay intact. Existing Type 1 snapshots and Type 2 records remain governed by their normal independent lifecycle/reconciliation rules.
+
 ### Inactive pivot-origin Type 2 reconciliation
 
 After Level 1 and Level 2 reordering, only pivot-origin zones in `WAIT_ABOVE` or `WAIT_ENTRY` that have never confirmed are reconciled:
@@ -152,7 +156,7 @@ After Level 1 and Level 2 reordering, only pivot-origin zones in `WAIT_ABOVE` or
 - Retiring the inactive record releases its source identity. If that pivot later loses every live liquidity association while still eligible for the current `AWAIT_HUNT` BoS, it creates a fresh `T2-OB` zone with `selectionCount = 1`.
 - `WAIT_PIVOT`, previously confirmed, and `INVALIDATED` zones are not reconciled away. They remain independent of later liquidity changes.
 
-Only after scenario evaluation, liquidity reordering, and inactive-zone reconciliation does pivot processing run. Pivot confirmations, invalidations, moved pivot candles, and pivot hunts caused by the current candle affect scenario eligibility and liquidity matching beginning on the next completed bar.
+Only after scenario evaluation, liquidity reordering, and inactive-zone reconciliation does pivot processing run. Pivot confirmations, invalidations, moved pivot candles, and pivot hunts caused by the current candle affect ordinary scenario eligibility and liquidity matching beginning on the next completed bar. Linked Type 1 resolution and closed-section finalization consume the resulting pivot state on the current bar.
 
 ## Liquidity-line ambiguity and history limits
 
@@ -165,10 +169,12 @@ Dynamic OHLC reads are bounded to Pine's 5,000-bar history window. A new Type 2 
 The high-level closed-bar order is:
 
 ```text
-deferred closed-section finalization → market structure
+market structure
 → Type 1/Type 2 evaluation and creation using prior lines
-→ Level 1/Level 2 reordering → inactive pivot-origin Type 2 reconciliation
+→ revised closed-window / active Level 1 rebuilds → Level 2 reordering
+→ inactive pivot-origin Type 2 reconciliation
 → bearish/bullish pivot transitions and hunts → linked Type 1 resolution
+→ resolved Type 1 regions → same-bar closed-section Level 1 finalization
 ```
 
 Structural Type 2 sources are queued by market structure and consumed during scenario creation, before liquidity reordering. Their initial classification uses the prior registry. Reconciliation corrects only never-confirmed inactive pivot-origin zones against the refreshed registry; other zones retain their identity and classification.
@@ -185,7 +191,7 @@ Pine executes this overlay serially for each completed bar. There are no threads
 | Type 2 creation/evaluation | Prior, pre-reorder registry | Prior, pre-transition registry | Target eligibility and source classification use the prior view for this bar. |
 | Level 1/Level 2 reorder | Rebuilds the current line registry | Prior, pre-transition registry | Current-candle pivot changes cannot alter this bar's rematch. |
 | Inactive Type 2 reconciliation | Freshly rebuilt registry | Prior, pre-transition registry | Only never-confirmed `WAIT_ABOVE`/`WAIT_ENTRY` pivot-origin zones can be retired or recreated. |
-| Pivot processing | Does not rerun scenarios or liquidity | Current-candle transition/hunt state | Effects become visible to scenario/liquidity work on the next bar. |
+| Pivot processing | Does not rerun ordinary scenarios or liquidity | Current-candle transition/hunt state | Linked Type 1 resolution and closed-section Level 1 finalization consume this state now; ordinary eligibility changes reach the next bar. |
 
 ### Level 2 reorder consequences
 
@@ -207,7 +213,7 @@ Full rematching is required because greedy matching consumes representatives fro
 
 - Do not interpret a same-bar line removal as proof that a pending Type 1 scenario was invalid: the scenario uses its captured liquidity level and source key until its own rules resolve it.
 - Do not expect a pivot confirmed or hunted on a bar to create, remove, or retarget a Type 2 zone until the next completed bar. This one-bar latency is intentional and prevents pivots and liquidity reordering from observing partially updated state.
-- A section that closes during market-structure processing is finalized at the start of the next completed bar. A preceding iCHoCH remains provisional and is rebuilt while the following potential BoS is unresolved; it is finalized on the next bar after resolution. Its closing-bar pivot transitions are therefore included in the sealed Level 1 output before that next bar's scenarios run. If its representative changes, the subsequent Level 2 stage performs a full rematch.
+- A section that closes during market-structure processing finalizes on that same completed bar, after pivot processing. A preceding iCHoCH remains provisional while the following potential BoS is unresolved; it finalizes after pivots on that BoS's resolution bar. Closing/resolution-bar pivot transitions are included in the sealed Level 1 output. Any resulting representative change triggers a full rematch in the following bar's Level 2 pass.
 - The visual registry is not the historical truth: drawings may be deleted by line rematching, zone invalidation/retirement, or TradingView object limits while the corresponding logical record remains stored.
 - Historical replay and real-time closed-bar operation follow the same order. Intrabar movements are intentionally ignored; only the completed bar's OHLC values participate in the stage decisions.
 
@@ -244,8 +250,9 @@ coordinate as an earlier Type 2 label.
 
 ### Type 1 scenario drawings
 
-The **Bullish scenarios** group controls Type 1 scenario labels. Type 1 does
-not draw a box.
+The **Bullish scenarios** group controls Type 1 labels and resolved regions. Both liquidity levels use the shared [Type 1 algorithm](README_Bullish_Scenario_Detection_Implementation.md): link the first new bearish candidate after the sweep, without a separate red/green prerequisite, while preserving sequence-low tracking and prior-pivot confirmation.
+
+Each confirmed or invalidated Type 1 scenario draws a native rectangular box from its sweep candle to its resolution candle. Its top/bottom enclose the highest high and lowest low over that interval, including both endpoint candles. Confirmed regions use the confirmed scenario color and invalidated regions use the rejected scenario color, with translucent fills. Pending scenarios have no region; resolved regions freeze. **Show resolved Type 1 regions** controls these boxes independently of labels.
 
 | Event | Text | Location | Default text color |
 | --- | --- | --- | --- |
@@ -266,10 +273,10 @@ Their defaults are intentionally visually distinct:
 
 | Feature | Drawing and default appearance |
 | --- | --- |
-| Bullish pivot | Optional `▲` label at the pivot low minus 24 ticks; lime while alive, red `×` after it is hunted. |
+| Bullish pivot | Visible by default (`Show pivot markers`), `▲` label at the pivot low minus 24 ticks; lime while alive, red `×` after it is hunted. |
 | BoS | Solid horizontal line from level origin to hunt candle, width 4; bullish lime at 25 transparency and bearish red at 25 transparency. |
 | CHoCH | Solid horizontal marker line, width 2; bearish CHoCH yellow and bullish CHoCH blue. Its vertical position is offset by 6 ticks. |
-| Independent CHoCH | Dotted horizontal line, width 2, purple at 20 transparency; it is extended while its section stays open and shortened/deleted if the logical section is empty. |
+| Independent CHoCH | Dotted horizontal line, width 2, purple at 20 transparency; it reaches the current candle (including the live candle) while its section stays open, stops at the section endpoint when closed, and is deleted if the logical section is empty. |
 | Level 1 liquidity | Diagonal pivot-low-to-pivot-low line. Confirmed records are aqua at 25 transparency, width 3, with an `L1 #id` midpoint label; forming records are dashed orange at 25 transparency. |
 | Level 2 liquidity | Diagonal representative-pivot line. Confirmed records are fuchsia, width 1, with an `L2 #id` midpoint label; forming records are dashed yellow. Level 2 labels stack below their lines, while Level 1 labels stack above. |
 
@@ -278,17 +285,27 @@ groups except the independent-CHoCH color. The standalone chart indicator
 order still determines z-order across separate Pine indicators; this script
 only controls creation order within itself.
 
+## Level 1 ownership diagnostics
+
+**Debug → Show Level 1 ownership diagnostics** is enabled by default for screenshot diagnosis in both liquidity overlays. It adds a panel at the top left, line callouts, and labels on the endpoint candles. It does not change pairing or scenario decisions.
+
+- A line callout such as `L1 #44 confirmed | S376` followed by `P484 -> P485` identifies the line, owning section, and older/newer candidate IDs. Forming lines use `L1 ? forming` until they receive a confirmed-line ID.
+- Candle labels use `P484@2121`: candidate ID 484 at candle index 2121, using the endpoint stored in the line snapshot. These are not line IDs.
+- The panel records symbol, timeframe, current candle index, and touch policy. Each row includes section type (`BoS`, `potential BoS`, or `iCHoCH`), lifecycle state (`active`, `provisional`, or `frozen`), inclusive region bounds, and both endpoint IDs/indices. An active region ends at the current candle.
+- **Same S reuse** counts distinct `(section ID, pivot ID)` combinations appearing more than once across retained Level 1 confirmed and forming lines. **Cross S reuse** counts distinct pivot IDs used by more than one section. Both starting and ending roles are counted together. These counts cover the full retained Level 1 registry, even when only some rows are displayed; a pivot can contribute to both counts. Level 2 lines are excluded.
+- **Recent Level 1 lines to annotate** defaults to 12, ordered by the newer endpoint candle. Increase it up to 40 for a wider screenshot. Older lines retain their ordinary line-ID labels.
+- To investigate an older pictured line, enter its numeric ID in **Focus confirmed Level 1 line ID (0 = recent)**. The focused line comes first, followed by lines sharing either endpoint. A missing ID is reported explicitly. Set this input back to 0 for recent lines.
+
+For the next screenshot, include the diagnostic panel, the suspect lines, and their endpoint labels. If the panel covers those candles, pan/zoom the chart to leave room. Section/candidate IDs and candle indices are local to the loaded history and settings, so capture these together in one run. The indicator still shares Vela's total 500-label rendering limit; diagnostics use a bounded snapshot of callouts and can displace older labels. Turn the diagnostic toggle off to return to the ordinary display.
+
 ### Object limits and removal
 
-The indicator declares limits of 500 lines, 2,000 labels, and 500 boxes for a platform that supports the higher label allowance. Logical records are retained separately from their drawings.
+The indicator declares limits of 500 lines, 500 total labels, and 500 boxes, matching local Vela's supported property bounds. Logical records are retained separately from their drawings.
 
-- Type 2 performs an explicit box-budget trim after creation. If more than 500
-  zone boxes are visible, it deletes boxes and active labels from the oldest visible
-  zone records first. This does not change their logical state. Historical confirmation
-  labels are subject to the zone-marker category limit.
+- Type 1 regions and Type 2 zone boxes share a 500-box FIFO budget. Creating a box evicts the oldest retained box when necessary. Type 2 eviction also removes that zone's active label. Logical scenario/zone state is unchanged, and an evicted Type 1 region is never recreated. Historical confirmation labels are subject to the zone-marker category limit.
 - Zone invalidation and inactive pivot-origin retirement delete their active box
   and label immediately; historical confirmation labels remain.
 - Level 1 open-section rebuilds and Level 2 rematching delete obsolete line
   objects and their line-ID labels. Pending Type 1 scenarios opened from a
   removed line retain their own label and snapshot.
-- Pivot markers, liquidity IDs, Type 1 scenario markers, and Type 2 zone markers each have an independent 500-label budget. Older labels in a category may be removed while their logical records remain. Lines and boxes retain their separate platform limits.
+- Pivot markers, liquidity IDs, Type 1 scenario markers, and Type 2 zone markers each have a category cap of 500, sharing a total rendering limit of 500 labels. Category caps are not additive reservations. Older labels may be removed while logical records remain. Lines and boxes have separate limits.

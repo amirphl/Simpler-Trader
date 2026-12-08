@@ -1,5 +1,7 @@
 # Bullish Pivot Plus BoS/CHoCH Detector
 
+The purple iCHoCH line spans its region: while open it reaches the current candle, including the live candle; after closure it stays fixed at the region endpoint. Structural detection still advances only on completed candles. This applies to the standalone detector and both bullish/bearish combined pivot/structure detectors.
+
 [`Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine`](Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine) is a TradingView Pine Script v6 overlay with two independent components:
 
 1. A **bidirectional market-structure detector** that draws bullish and bearish breaks of structure (BoS), their initial CHoCH markers, and independent CHoCH (iCHoCH) ranges.
@@ -96,7 +98,7 @@ Its structural level is the counter-trend extreme within the preceding valid ran
 - New up direction: lowest low.
 - New down direction: highest high.
 
-The purple iCHoCH line starts at that structural candle. While it is active, its right endpoint advances on each confirmed bar. It closes at the candle immediately before the next iCHoCH or potential-BoS structural start. If adjacent starts leave it with an empty range, the line is deleted.
+The purple iCHoCH line starts at that structural candle. While it is active, its right endpoint reaches the current candle, including the live candle. It closes at the candle immediately before the next iCHoCH or potential-BoS structural start. If adjacent starts leave it with an empty range, the line is deleted.
 
 When an iCHoCH is followed by a potential BoS, its endpoint remains linked to the moving BoS level-origin. If the forming BoS discovers a better level, the endpoint is adjusted to remain one bar before that new origin.
 
@@ -137,7 +139,7 @@ The script retains only pending and alive pivots. It preserves live markers and 
 
 ## Processing order
 
-On each confirmed bar, the structure detector runs first, including iCHoCH endpoint maintenance. The bullish-pivot detector then runs in this order:
+On each confirmed bar, the structure detector runs first. Open iCHoCH marker endpoints also follow the live candle as a visual update. The bullish-pivot detector then runs in this order:
 
 1. Hunt and remove previously alive pivots.
 2. Update, confirm, or invalidate pending candidates.

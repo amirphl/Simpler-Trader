@@ -9,6 +9,7 @@ const scriptNames = fs
   .readdirSync(pineDir)
   .filter((name) => name.endsWith(".pine"))
   .sort();
+const richScriptNames = ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"];
 const structureScriptNames = scriptNames.filter((name) => !name.includes("Pivot_Detection"));
 
 function readSource(name) {
@@ -109,12 +110,21 @@ test("rich overlays retain the reviewed liquidity safeguards", () => {
   for (const name of ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {
     const source = readSource(name);
     if (name === "Bullish_Scenarios_T2.pine") assert.match(source, /ambiguousLiquidityOutcome = input\.string\("Remove line"/);
-    assert.match(source, /not section\.liquidityFinalized and section\.endBar < bar_index/);
+    assert.match(source, /not section\.liquidityFinalized and section\.endBar <= bar_index/);
     assert.match(source, /if level2RepresentativesChanged\s*\n\s*\/\/[\s\S]*?f_clearAllLevel2LiquidityLines\(\)\s*\n\s*f_matchLevel2Representatives\(\)/);
     assert.doesNotMatch(source, /f_removeLevel2LiquidityPairsUsingPivot/);
     assert.match(source, /f_bosSwingPasses/);
     assert.match(source, /math\.abs\(\(bosLevel \+ chochLevel\) \/ 2\.0\)/);
     assert.doesNotMatch(source, /TODO|FIXME/);
+  }
+});
+
+test("indicator drawing declarations stay within local Vela's supported limits", () => {
+  for (const name of scriptNames) {
+    const source = readSource(name);
+    for (const match of source.matchAll(/\b(max_labels_count|max_lines_count|max_boxes_count)\s*=\s*(\d+)/g)) {
+      assert.ok(Number(match[2]) >= 1 && Number(match[2]) <= 500, `${name}: ${match[1]}=${match[2]} exceeds Vela's supported range`);
+    }
   }
 });
 
@@ -280,6 +290,426 @@ test("label categories retain independent quotas", async () => {
     const context = await runPine(name, bars, (source) => source + "\n" + extra + "\n");
     for (const pool of pools) assert.deepEqual(context.plots[`test ${pool}`].data.map((v) => v.value), [1, 2, 2], `${name}: ${pool}`);
   }
+});
+
+test("liquidity scenarios follow the first new bearish candidate without an extra red/green run", async (t) => {
+  const cases = [
+    {label: "green sweep links the next candidate and confirms its high break", bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 15, 8.2, 14]], states: [0, 0, 1], linked: [0, 1, 1]},
+    {label: "touch mode does not reject the candle initializing the sequence low", touch: true, bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 15, 8.2, 14]], states: [0, 0, 1], linked: [0, 1, 1]},
+    {label: "touch mode still rejects a later candle touching the initialized low", touch: true, bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 13, 8.5, 10]], states: [0, 0, 2], linked: [0, 1, 1]},
+    {label: "linked candidate's low break rejects", bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 13, 7, 10]], states: [0, 0, 2], linked: [0, 1, 1]},
+    {label: "lower-low failure rejects while the candidate is still pending", bars: [[10, 12, 9.5, 11], [11, 14, 8, 12], [12, 13, 8.5, 11], [11, 13, 8.2, 12]], states: [0, 0, 2], linked: [0, 1, 1]},
+    {label: "candidate's trigger candle rejects below the tracked low", bars: [[11, 12, 10, 10], [10, 11, 8, 9], [9, 12, 8.5, 11], [11, 12, 7, 10]], states: [0, 0, 2], linked: [0, 0, 0]},
+    {label: "red and green lows are retained before linking", bars: [[11, 12, 10, 10], [10, 11, 8, 9], [9, 13, 7, 12], [12, 12.5, 7.5, 11]], states: [0, 0, 0], linked: [0, 0, 1], lows: [8, 7, 7]},
+    {label: "an eligible prior bearish pivot can still confirm before linking", bars: [[11, 12, 10, 10], [10, 12, 8, 11], [11, 14, 9, 13]], states: [0, 1], linked: [0, 0], existingTarget: true},
+  ];
+  for (const name of richScriptNames) for (const sourceLevel of [1, 2]) {
+    for (const fixture of cases) await t.test(`${name}, Level ${sourceLevel}: ${fixture.label}`, async () => {
+      const pool = sourceLevel === 1 ? "historicalLiquidityLines" : "level2HistoricalLiquidityLines";
+      const resolved = fixture.states.at(-1) !== 0;
+      const bars = resolved ? [...fixture.bars, [100, 120, 1, 110]] : fixture.bars;
+      const context = await runPine(name, makeBars(bars), (source) => source
+        .replace('input.bool(false, "Touch counts as hunt"', `input.bool(${fixture.touch ? "true" : "false"}, "Touch counts as hunt"`)
+        .replace(
+        "    f_openBullishScenarios(red)",
+        `    if bar_index == 1\n        array.push(${pool}, HistoricalLiquidityLine.new(sequenceNumber = 1, key = "test-source", level = 9.0))\n${fixture.existingTarget ? "        array.push(bearishCandidates, BearishPivot.new(createdBar = 0, pivotHigh = 13.0, pivotBar = 0, state = ALIVE, confirmedBar = 0))\n        array.push(aliveBearishPivotIds, 0)\n" : ""}    f_openBullishScenarios(red)`,
+      ) + `
+float testState = na
+float testLinked = na
+float testLow = na
+float testRegionLeft = na
+float testRegionRight = na
+float testRegionTop = na
+float testRegionBottom = na
+if array.size(bullishScenarios) > 0
+    BullishScenario scenario = array.get(bullishScenarios, 0)
+    testState := scenario.state
+    testLinked := na(scenario.linkedPivotId) ? 0 : 1
+    testLow := scenario.sequenceLow
+    if not na(scenario.region)
+        testRegionLeft := box.get_left(scenario.region)
+        testRegionRight := box.get_right(scenario.region)
+        testRegionTop := box.get_top(scenario.region)
+        testRegionBottom := box.get_bottom(scenario.region)
+plot(testState, "Test scenario state")
+plot(testLinked, "Test scenario linked")
+plot(testLow, "Test scenario low")
+plot(testRegionLeft, "Test region left")
+plot(testRegionRight, "Test region right")
+plot(testRegionTop, "Test region top")
+plot(testRegionBottom, "Test region bottom")
+plot(array.size(scenarioRegions), "Test region count")
+`);
+      const values = (plot) => context.plots[plot].data.slice(1).map((v) => v.value);
+      const extend = (expected) => resolved ? [...expected, expected.at(-1)] : expected;
+      assert.deepEqual(values("Test scenario state"), extend(fixture.states));
+      assert.deepEqual(values("Test scenario linked"), extend(fixture.linked));
+      if (fixture.lows) assert.deepEqual(values("Test scenario low"), extend(fixture.lows));
+      assert.deepEqual(values("Test region count"), extend(fixture.states).map((state) => state === 0 ? 0 : 1));
+      for (let i = 0; i < fixture.states.length; i++) {
+        if (fixture.states[i] === 0) {
+          assert.ok(!Number.isFinite(values("Test region left")[i]), "pending scenarios have no rectangle");
+        }
+      }
+      if (resolved) {
+        const interval = fixture.bars.slice(1);
+        for (const [plot, expected] of [
+          ["Test region left", 3600000],
+          ["Test region right", (fixture.bars.length - 1) * 3600000],
+          ["Test region top", Math.max(...interval.map((bar) => bar[1]))],
+          ["Test region bottom", Math.min(...interval.map((bar) => bar[2]))],
+        ]) {
+          assert.deepEqual(values(plot).slice(-2), [expected, expected], `${plot} must freeze at resolution`);
+        }
+      }
+    });
+  }
+});
+
+for (const name of richScriptNames) test(`${name}: ownership diagnostics distinguish within-section and cross-section pivot reuse`, async () => {
+  const fixture = `
+if barstate.islast
+    array.clear(historicalLiquidityLines)
+    array.clear(formingLiquidityLines)
+    array.clear(liquiditySections)
+    int bosId = f_addBosSection(0, true)
+    int chochId = f_addIndependentChochSection(0, false)
+    f_closeSection(bosId, 3)
+    LiquiditySection bosSection = array.get(liquiditySections, bosId)
+    bosSection.liquidityFinalized := true
+    array.set(liquiditySections, bosId, bosSection)
+    array.push(historicalLiquidityLines, HistoricalLiquidityLine.new(sequenceNumber = 41, sectionId = bosId, olderPivotId = 1, newerPivotId = 2, olderPivotBar = 0, newerPivotBar = 1, level = 9.0, newerPivotLevel = 9.2))
+    array.push(historicalLiquidityLines, HistoricalLiquidityLine.new(sequenceNumber = 42, sectionId = bosId, olderPivotId = 2, newerPivotId = 3, olderPivotBar = 1, newerPivotBar = 2, level = 9.2, newerPivotLevel = 9.4))
+    array.push(formingLiquidityLines, FormingLiquidityLine.new(sectionId = chochId, olderPivotId = 2, newerPivotId = 4, olderPivotBar = 1, newerPivotBar = 3, level = 9.2, newerPivotLevel = 9.6))
+    f_updateLiquidityDiagnostics()
+`;
+  const bars = makeBars(Array.from({length: 5}, () => [10, 11, 9, 10]));
+  const context = await runPine(name, bars, (source) => source + fixture);
+  const tableText = JSON.stringify(context.plots.__tables__.data);
+  const labelText = JSON.stringify(context.plots.__labels__.data);
+  for (const text of ["Same S reuse: 1", "Cross S reuse: 1", "All L1: 3", "S0 BoS frozen [0..3]", "S1 iCHoCH active [0..4]", "P2@1", "L1 ? forming"]) {
+    assert.ok(tableText.includes(text), text);
+  }
+  assert.ok(labelText.includes("L1 #41 confirmed | S0"));
+  assert.ok(labelText.includes("P1 -> P2"));
+  assert.ok(labelText.includes("P2 -> P3"));
+  assert.ok(labelText.includes("P2 -> P4"));
+
+  // The display cap must not hide reuse from the counts over the full registry.
+  const limited = await runPine(name, bars, (source) => source.replace('input.int(12, "Recent Level 1 lines to annotate"', 'input.int(1, "Recent Level 1 lines to annotate"') + fixture);
+  const limitedTable = JSON.stringify(limited.plots.__tables__.data);
+  assert.ok(limitedTable.includes("Showing: 1"));
+  assert.ok(limitedTable.includes("Same S reuse: 1"));
+  assert.ok(limitedTable.includes("Cross S reuse: 1"));
+  assert.ok(limitedTable.includes("L1 ? forming"), "the newest endpoint must be displayed first");
+  assert.ok(!limitedTable.includes("L1 #41 confirmed"));
+
+  const focused = await runPine(name, bars, (source) => source
+    .replace('input.int(12, "Recent Level 1 lines to annotate"', 'input.int(1, "Recent Level 1 lines to annotate"')
+    .replace('input.int(0, "Focus confirmed Level 1 line ID (0 = recent)"', 'input.int(41, "Focus confirmed Level 1 line ID (0 = recent)"') + fixture);
+  const focusedTable = JSON.stringify(focused.plots.__tables__.data);
+  assert.ok(focusedTable.includes("L1 focus #41"));
+  assert.ok(focusedTable.includes("L1 #41 confirmed"), "an older focused line must take priority over newer lines");
+  assert.ok(!focusedTable.includes("L1 ? forming"));
+});
+
+for (const name of richScriptNames) test(`${name}: ownership diagnostics preserve ordinary indicator outputs`, async () => {
+  const bars = makeVariedBars(150);
+  const enabled = await runPine(name, bars, enableDebug);
+  const disabled = await runPine(name, bars, (source) => enableDebug(source).replace('input.bool(true, "Show Level 1 ownership diagnostics"', 'input.bool(false, "Show Level 1 ownership diagnostics"'));
+  for (const [title, plot] of Object.entries(enabled.plots)) {
+    if (!title.startsWith("__")) assert.deepEqual(plot.data, disabled.plots[title].data, title);
+  }
+});
+
+test("Type 1 regions and Type 2 zones share a bounded box budget without reviving evicted drawings", async () => {
+  const context = await runPine("Bullish_Scenarios_T2.pine", makeBars(Array.from({length: 5}, () => [10, 11, 9, 10])), (source) =>
+    source.replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 2") + `
+if bar_index == 1
+    box drawing = box.new(left = time, top = high, right = time, bottom = low, xloc = xloc.bar_time)
+    f_registerRegionBox(drawing)
+    label marker = label.new(x = bar_index, y = high, text = "test Type 2")
+    array.push(zoneMarkers, marker)
+    array.push(bullishZones, BullishZone.new(sourceBar = bar_index, createdBar = bar_index, state = BULLISH_ZONE_CONFIRMED, drawing = drawing, marker = marker))
+else if bar_index < 4
+    array.push(bullishScenarios, BullishScenario.new(state = 1, sweepTime = time, regionHigh = high, regionLow = low, region = na))
+    f_drawResolvedScenarioRegions()
+f_trimBullishZoneDrawings()
+float testZoneVisible = 0
+float testZoneState = na
+if array.size(bullishZones) > 0
+    BullishZone zone = array.get(bullishZones, 0)
+    testZoneVisible := na(zone.drawing) ? 0 : 1
+    testZoneState := zone.state
+plot(array.size(retainedRegionBoxes), "Test retained boxes")
+plot(array.size(scenarioRegions), "Test retained Type 1")
+plot(array.size(bullishScenarios), "Test logical Type 1")
+plot(testZoneVisible, "Test Type 2 visible")
+plot(testZoneState, "Test Type 2 state")
+plot(array.size(zoneMarkers), "Test Type 2 labels")
+`);
+  const values = (plot) => context.plots[plot].data.map((v) => v.value);
+  assert.deepEqual(values("Test retained boxes"), [1, 2, 2, 2, 2]);
+  assert.deepEqual(values("Test retained Type 1"), [1, 1, 1, 2, 2]);
+  assert.deepEqual(values("Test logical Type 1"), [1, 1, 2, 3, 3]);
+  assert.deepEqual(values("Test Type 2 visible"), [0, 1, 1, 0, 0]);
+  assert.deepEqual(values("Test Type 2 state").slice(1), [3, 3, 3, 3]);
+  assert.deepEqual(values("Test Type 2 labels"), [0, 1, 1, 0, 0]);
+});
+
+for (const name of richScriptNames) test(`${name}: Level 1 seals closed sections on the structural bar after pivot transitions`, async () => {
+  const source = readSource(name);
+  const finalizeCall = source.lastIndexOf("    f_finalizeClosedLiquiditySections()");
+  assert.ok(finalizeCall > source.indexOf("    f_resolveScenarioBearishPivots(createdBearishPivotIdThisBar, green)"));
+  assert.equal(source.indexOf("    f_finalizeClosedLiquiditySections()"), finalizeCall);
+
+  const context = await runPine(name, makeVariedBars(1500), (source) => source.replace("// Visual endpoints follow the current region even before this candle closes.", `
+int testDueNow = 0
+if array.size(liquiditySections) > 0
+    for sectionId = 0 to array.size(liquiditySections) - 1
+        LiquiditySection section = array.get(liquiditySections, sectionId)
+        bool provisional = not na(independentChochBeforePotentialBosSectionId) and sectionId == independentChochBeforePotentialBosSectionId
+        if not section.active and not section.liquidityFinalized and not provisional
+            testDueNow += 1
+// Visual endpoints follow the current region even before this candle closes.
+`) + `
+var array<int> testSealedIds = array.new_int()
+var int testPreviousProvisionalId = na
+int testUnsealed = 0
+int testNewlySealed = 0
+int testResolved = 0
+if array.size(liquiditySections) > 0
+    for sectionId = 0 to array.size(liquiditySections) - 1
+        LiquiditySection section = array.get(liquiditySections, sectionId)
+        bool provisional = not na(independentChochBeforePotentialBosSectionId) and sectionId == independentChochBeforePotentialBosSectionId
+        if not section.active and not provisional
+            if not section.liquidityFinalized
+                testUnsealed += 1
+            if section.liquidityFinalized and not array.includes(testSealedIds, sectionId)
+                array.push(testSealedIds, sectionId)
+                testNewlySealed += 1
+                if not na(testPreviousProvisionalId) and sectionId == testPreviousProvisionalId
+                    testResolved += 1
+testPreviousProvisionalId := independentChochBeforePotentialBosSectionId
+plot(testUnsealed, "Test unsealed")
+plot(testNewlySealed, "Test newly sealed")
+plot(testDueNow, "Test due on current bar")
+plot(testResolved, "Test resolved")
+`);
+  const values = (plot) => context.plots[plot].data.map((v) => v.value);
+  assert.ok(values("Test unsealed").every((value) => value === 0), "closed sections must be sealed before the bar ends");
+  for (const plot of ["Test newly sealed", "Test due on current bar", "Test resolved"]) {
+    assert.ok(values(plot).some((value) => value > 0), `fixture must exercise ${plot}`);
+  }
+});
+
+for (const name of structureScriptNames.filter((name) => !richScriptNames.includes(name))) test(`${name}: open iCHoCH marker extends through the live candle`, async () => {
+  const drawing = name === "BoS_CHoCH_Detector.pine" ? "independentDrawing" : "activeIndependentChochDrawing";
+  const marker = `if not na(${drawing})\n    line.set_x2(${drawing}, bar_index)`;
+  const context = await runPine(name, makeBars(Array.from({length: 5}, () => [10, 11, 9, 10])), (source) => source
+    .replaceAll("barstate.isconfirmed", "(bar_index < 4)")
+    .replace(marker, `
+var line testClosedDrawing = na
+if bar_index == 0 or bar_index == 3
+    ${drawing} := line.new(x1 = bar_index, y1 = low, x2 = bar_index, y2 = low)
+if bar_index == 2
+    line.set_x2(${drawing}, 2)
+    testClosedDrawing := ${drawing}
+    ${drawing} := na
+${marker}
+plot(not na(${drawing}) ? line.get_x2(${drawing}) : na, "Test open end")
+plot(not na(testClosedDrawing) ? line.get_x2(testClosedDrawing) : na, "Test closed end")
+`));
+  const ends = context.plots["Test open end"].data.map((v) => v.value);
+  assert.deepEqual(ends.slice(0, 2), [0, 1]);
+  assert.deepEqual(ends.slice(3), [3, 4]);
+  assert.deepEqual(context.plots["Test closed end"].data.slice(2).map((v) => v.value), [2, 2, 2]);
+});
+
+for (const name of richScriptNames) test(`${name}: iCHoCH marker reaches the live region end and freezes when closed`, async () => {
+  const bars = makeBars(Array.from({length: 5}, () => [10, 11, 9, 10]));
+  const context = await runPine(name, bars, (source) => source
+    .replaceAll("barstate.isconfirmed", "(bar_index < 4)")
+    .replace("// Visual endpoints follow the current region even before this candle closes.", `
+if bar_index == 0
+    activeIndependentChochSectionId := f_addIndependentChochSection(0, false)
+if bar_index == 2
+    f_closeSection(activeIndependentChochSectionId, 1)
+    activeIndependentChochSectionId := f_addIndependentChochSection(2, false)
+// Visual endpoints follow the current region even before this candle closes.
+`) + `
+LiquiditySection testOpen = array.get(liquiditySections, activeIndependentChochSectionId)
+float testClosedEnd = na
+if array.size(liquiditySections) > 1
+    LiquiditySection testClosed = array.get(liquiditySections, 0)
+    testClosedEnd := line.get_x2(testClosed.independentChochDrawing)
+plot(line.get_x2(testOpen.independentChochDrawing), "Test open marker end")
+plot(testClosedEnd, "Test closed marker end")
+`);
+  assert.deepEqual(context.plots["Test open marker end"].data.map((v) => v.value), [0, 1, 2, 3, 4]);
+  assert.deepEqual(context.plots["Test closed marker end"].data.slice(2).map((v) => v.value), [1, 1, 1]);
+});
+
+for (const name of richScriptNames) test(`${name}: retrospective iCHoCH replaces empty or overlapping frozen BoS output`, async (t) => {
+  for (const origin of [0, 2]) await t.test(`new origin ${origin}`, async () => {
+    const context = await runPine(name, makeBars(Array.from({length: 5}, (_, i) => [10, 12, 9 + i * 0.2, 10])), (source) => source + `
+if barstate.islast
+    array.clear(liquiditySections)
+    array.clear(candidates)
+    array.clear(activeBullishPivotIds)
+    for i = 0 to 3
+        float level = 9.0 + i * 0.2
+        array.push(candidates, Pivot.new(createdBar = i, minLow = level, minLowBar = i, runningMin = level, runningMinBar = i, pivotLow = level, pivotBar = i, state = ALIVE, phase = NORMAL, confirmedBar = i, hunted = false))
+        array.push(activeBullishPivotIds, i)
+    int oldId = f_addBosSection(0, false)
+    f_rebuildLiquiditySection(oldId)
+    f_closeSection(oldId, 3)
+    f_finalizeClosedLiquiditySections()
+    f_refreshLevel2Representatives()
+    HistoricalLiquidityLine oldSource = array.get(historicalLiquidityLines, 0)
+    array.push(bullishScenarios, BullishScenario.new(sequenceNumber = 1, sourceLineKey = oldSource.key, sourceLineSequenceNumber = oldSource.sequenceNumber, sourceLevel = 1, liquidityLevel = oldSource.level, sweepBar = bar_index, sequenceLow = low, phase = SCENARIO_WAIT_RED, state = 0))
+    map.put(scenarioSequenceBySourceLineKey, oldSource.key, 1)
+    int newId = f_addIndependentChochSection(${origin}, false)
+    LiquiditySection revised = array.get(liquiditySections, oldId)
+    int testReopened = revised.liquidityFinalized ? 0 : 1
+    f_rebuildDirtyClosedLiquiditySections()
+    f_rebuildLiquiditySection(newId)
+    bool changed = f_refreshLevel2Representatives()
+    if changed
+        f_clearAllLevel2LiquidityLines()
+        f_matchLevel2Representatives()
+    f_finalizeClosedLiquiditySections()
+    revised := array.get(liquiditySections, oldId)
+    int oldLines = 0
+    int newLines = 0
+    if array.size(historicalLiquidityLines) > 0
+        for i = 0 to array.size(historicalLiquidityLines) - 1
+            HistoricalLiquidityLine ln = array.get(historicalLiquidityLines, i)
+            if ln.sectionId == oldId
+                oldLines += 1
+            if ln.sectionId == newId
+                newLines += 1
+    BullishScenario snapshot = array.get(bullishScenarios, 0)
+    plot(revised.endBar, "Test old endpoint")
+    plot(testReopened, "Test finalization reopened")
+    plot(revised.liquidityFinalized ? 1 : 0, "Test finalized now")
+    plot(oldLines, "Test retained old lines")
+    plot(newLines, "Test replacement lines")
+    plot(na(revised.representativePivotId) ? -1 : revised.representativePivotId, "Test old representative")
+    plot(changed ? 1 : 0, "Test representatives changed")
+    plot(snapshot.state, "Test snapshot state")
+    plot(snapshot.sourceLineKey == oldSource.key and snapshot.liquidityLevel == oldSource.level and snapshot.sourceLineSequenceNumber == oldSource.sequenceNumber ? 1 : 0, "Test snapshot preserved")
+    plot(map.contains(scenarioSequenceBySourceLineKey, oldSource.key) ? 1 : 0, "Test source remains used")
+    f_updateLiquidityDiagnostics()
+`);
+    const last = (title) => context.plots[title].data.at(-1).value;
+    assert.equal(last("Test old endpoint"), origin - 1);
+    assert.equal(last("Test finalization reopened"), 1);
+    assert.equal(last("Test finalized now"), 1);
+    assert.equal(last("Test retained old lines"), origin === 0 ? 0 : 1);
+    assert.equal(last("Test replacement lines"), origin === 0 ? 2 : 1);
+    assert.equal(last("Test old representative"), origin === 0 ? -1 : 0);
+    assert.equal(last("Test representatives changed"), 1);
+    assert.equal(last("Test snapshot state"), 0);
+    assert.equal(last("Test snapshot preserved"), 1);
+    assert.equal(last("Test source remains used"), 1);
+    assert.ok(JSON.stringify(context.plots.__tables__.data).includes("Cross S reuse: 0"));
+  });
+});
+
+for (const name of richScriptNames) test(`${name}: a retrospective start reconciles every frozen owner and its iCHoCH marker`, async () => {
+  const context = await runPine(name, makeBars(Array.from({length: 6}, () => [10, 12, 9, 10])), (source) => source + `
+if barstate.islast
+    array.clear(liquiditySections)
+    int first = f_addIndependentChochSection(0, false)
+    int middle = f_addBosSection(2, false)
+    int last = f_addIndependentChochSection(4, false)
+    f_closeSection(last, 5)
+    f_finalizeClosedLiquiditySections()
+    int replacement = f_addIndependentChochSection(1, false)
+    f_rebuildDirtyClosedLiquiditySections()
+    f_finalizeClosedLiquiditySections()
+    LiquiditySection firstSection = array.get(liquiditySections, first)
+    LiquiditySection middleSection = array.get(liquiditySections, middle)
+    LiquiditySection lastSection = array.get(liquiditySections, last)
+    LiquiditySection currentSection = array.get(liquiditySections, replacement)
+    plot(firstSection.endBar, "Test first end")
+    plot(middleSection.endBar, "Test middle end")
+    plot(lastSection.endBar, "Test last end")
+    plot(line.get_x2(firstSection.independentChochDrawing), "Test retained marker end")
+    plot(na(lastSection.independentChochDrawing) ? 0 : 1, "Test replaced marker visible")
+    plot(currentSection.startBar, "Test new start")
+    plot(array.size(liquiditySections), "Test stable section IDs")
+`);
+  const last = (title) => context.plots[title].data.at(-1).value;
+  for (const title of ["Test first end", "Test middle end", "Test last end", "Test retained marker end", "Test replaced marker visible"]) assert.equal(last(title), 0, title);
+  assert.equal(last("Test new start"), 1);
+  assert.equal(last("Test stable section IDs"), 4);
+});
+
+for (const name of richScriptNames) test(`${name}: structural regions and retained Level 1 endpoints remain disjoint through retrospective reversals`, async () => {
+  const context = await runPine(name, makeVariedBars(3000), (source) => source + `
+int testOverlap = 0
+int testRetired = 0
+int testPreviousEnd = -1
+if array.size(liquiditySections) > 0
+    for i = 0 to array.size(liquiditySections) - 1
+        LiquiditySection section = array.get(liquiditySections, i)
+        int sectionEnd = section.active ? bar_index : section.endBar
+        if not na(sectionEnd) and sectionEnd >= section.startBar
+            if section.startBar <= testPreviousEnd
+                testOverlap += 1
+            testPreviousEnd := sectionEnd
+        else if not section.active
+            testRetired += 1
+array<int> testSectionIds = array.new_int()
+array<int> testPivotIds = array.new_int()
+array<int> testPivotBars = array.new_int()
+if array.size(historicalLiquidityLines) > 0
+    for i = 0 to array.size(historicalLiquidityLines) - 1
+        HistoricalLiquidityLine ln = array.get(historicalLiquidityLines, i)
+        array.push(testSectionIds, ln.sectionId)
+        array.push(testSectionIds, ln.sectionId)
+        array.push(testPivotIds, ln.olderPivotId)
+        array.push(testPivotIds, ln.newerPivotId)
+        array.push(testPivotBars, ln.olderPivotBar)
+        array.push(testPivotBars, ln.newerPivotBar)
+if array.size(formingLiquidityLines) > 0
+    for i = 0 to array.size(formingLiquidityLines) - 1
+        FormingLiquidityLine ln = array.get(formingLiquidityLines, i)
+        array.push(testSectionIds, ln.sectionId)
+        array.push(testSectionIds, ln.sectionId)
+        array.push(testPivotIds, ln.olderPivotId)
+        array.push(testPivotIds, ln.newerPivotId)
+        array.push(testPivotBars, ln.olderPivotBar)
+        array.push(testPivotBars, ln.newerPivotBar)
+int testOutside = 0
+int testReused = 0
+map<int, bool> testUsed = map.new<int, bool>()
+if array.size(testSectionIds) > 0
+    for i = 0 to array.size(testSectionIds) - 1
+        LiquiditySection owner = array.get(liquiditySections, array.get(testSectionIds, i))
+        int ownerEnd = owner.active ? bar_index : owner.endBar
+        int pivotBar = array.get(testPivotBars, i)
+        if pivotBar < owner.startBar or pivotBar > ownerEnd
+            testOutside += 1
+        int pivotId = array.get(testPivotIds, i)
+        if map.contains(testUsed, pivotId)
+            testReused += 1
+        map.put(testUsed, pivotId, true)
+plot(testOverlap, "Test overlapping regions")
+plot(testOutside, "Test outside endpoints")
+plot(testReused, "Test reused endpoints")
+plot(testRetired, "Test retired sections")
+plot(array.size(testPivotIds), "Test retained endpoints")
+`);
+  const values = (title) => context.plots[title].data.map((v) => v.value);
+  for (const title of ["Test overlapping regions", "Test outside endpoints", "Test reused endpoints"]) {
+    const first = values(title).findIndex((value) => value !== 0);
+    assert.equal(first, -1, `${title} first fails at candle ${first}`);
+  }
+  assert.ok(values("Test retired sections").some((v) => v > 0), "fixture must retire replaced regions");
+  assert.ok(values("Test retained endpoints").some((v) => v > 10), "fixture must retain meaningful liquidity output");
 });
 
 test("potential BoS closes and updates the preceding iCHoCH section", async (t) => {
