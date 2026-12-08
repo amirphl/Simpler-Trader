@@ -122,20 +122,18 @@ On later confirmed bars, a pending candidate moves to a strictly lower running l
 
 | Phase | Behavior |
 | --- | --- |
-| `WAIT_NEXT` | A green candle begins `GREEN_RUN` and can confirm on a high hunt; a red candle enters `NORMAL`; a doji changes nothing. |
-| `GREEN_RUN` | Further green candles can confirm on a high hunt; a red candle enters `NORMAL`; a doji changes nothing. |
+| `WAIT_NEXT` | A green candle begins `GREEN_RUN` and can confirm on a high hunt; a red candle enters `NORMAL` and immediately confirms on a high hunt or invalidates on a low hunt (invalidation wins if both occur); a doji changes nothing. |
+| `GREEN_RUN` | Further green candles can confirm on a high hunt unless they also hunt the invalidation low; a red candle enters `NORMAL` and immediately confirms on a high hunt or invalidates on a low hunt (invalidation wins if both occur); a doji changes nothing. |
 | `NORMAL` | Every candle checks confirmation high and invalidation low regardless of color. |
 
 In `NORMAL`, a high hunt confirms and a low hunt invalidates. If both occur on
-one candle, the bullish-pivot detector uses candle colour: green invalidates,
-red confirms, and a doji invalidates conservatively. The bearish companion
-uses the mirror rule: green confirms; red and doji invalidate.
+one candle, the bullish-pivot detector invalidates the candidate regardless of candle colour. The bearish companion also invalidates a candidate when both levels are swept.
 
 ### Confirmed and hunted pivots
 
 On confirmation, the running low becomes the final pivot low/candle and a lime upward marker is drawn. A pivot is checked for hunting only on later bars; when a later bar hunts its final pivot low, the marker becomes a red `×` and the pivot becomes dead.
 
-This combined script stores all candidates by ID, including terminal ones, because its local state is organized around candidate identity. Its alive-pivot IDs identify the records that must still be checked.
+The script retains only pending and alive pivots. It preserves live markers and reclaims older hunted-pivot markers when marker slots are needed.
 
 ## Processing order
 
@@ -159,7 +157,7 @@ Therefore, a candidate created on the current bar is not processed as an existin
 
 ## Debug values
 
-The Data Window can show current direction, most recent BoS and CHoCH level/index values, active BoS count, structure phase, red-sequence length, alive-pivot count, and total stored candidate count.
+The Data Window can show current direction, most recent BoS and CHoCH level/index values, active BoS count, structure phase, red-sequence length, alive-pivot count, and pending-pivot count.
 
 ## Important limits
 

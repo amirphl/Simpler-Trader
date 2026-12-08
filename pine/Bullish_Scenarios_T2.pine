@@ -1,5 +1,5 @@
 //@version=6
-indicator("Type 2 Bullish Scenarios", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
+indicator("Type 2 Bullish Scenarios", overlay = true, max_lines_count = 500, max_labels_count = 2000, max_boxes_count = 500)
 
 // Level 1 matches eligible bullish pivots inside a section; Level 2 matches
 // representatives across sections. A potential BoS opens at its level origin,
@@ -238,6 +238,16 @@ type BullishZone
 //=============================================================================
 
 var array<Pivot> candidates = array.new<Pivot>()
+// Pivot IDs remain stable for liquidity and scenario references.
+var array<label> livePivotMarkers = array.new_label()
+var array<label> retiredPivotMarkers = array.new_label()
+var array<label> liquidityIdLabels = array.new_label()
+var array<label> scenarioMarkers = array.new_label()
+var array<label> zoneMarkers = array.new_label()
+int MAX_LIQUIDITY_ID_LABELS = 500
+int MAX_SCENARIO_MARKERS = 500
+int MAX_ZONE_MARKERS = 500
+int MAX_PIVOT_MARKERS = 500
 var array<int> alivePivotIds = array.new_int()
 // Potential bullish pivots waiting for confirmation or invalidation.
 var array<int> pendingBullishPivotIds = array.new_int()
@@ -390,6 +400,29 @@ f_pivotIsEligible(Pivot p, int sectionStart, int sectionEnd) =>
     bool insideSection = not na(pivotBar) and pivotBar >= sectionStart and pivotBar <= sectionEnd
     pendingOrAlive and not p.hunted and insideSection and not na(f_pivotLevel(p))
 
+// Each non-pivot label category has its own independent retention limit.
+f_reserveCategoryLabel(array<label> labels, int limit) =>
+    while array.size(labels) >= limit
+        label.delete(array.shift(labels))
+
+f_deleteCategoryLabel(array<label> labels, label item) =>
+    if array.size(labels) > 0
+        for i = array.size(labels) - 1 to 0
+            if array.get(labels, i) == item
+                array.remove(labels, i)
+    label.delete(item)
+
+f_reclaimPivotMarkerSlots() =>
+    while array.size(livePivotMarkers) + array.size(retiredPivotMarkers) >= MAX_PIVOT_MARKERS and array.size(retiredPivotMarkers) > 0
+        label.delete(array.shift(retiredPivotMarkers))
+
+f_retirePivotMarker(label marker) =>
+    if array.size(livePivotMarkers) > 0
+        for i = array.size(livePivotMarkers) - 1 to 0
+            if array.get(livePivotMarkers, i) == marker
+                array.remove(livePivotMarkers, i)
+    array.push(retiredPivotMarkers, marker)
+
 f_confirmPivot(int pivotId) =>
     Pivot p = array.get(candidates, pivotId)
     if p.state == PENDING
@@ -398,7 +431,10 @@ f_confirmPivot(int pivotId) =>
         p.pivotBar := p.runningMinBar
         p.confirmedBar := bar_index
         if showPivotMarkers
-            p.marker := label.new(x = p.pivotBar, y = p.pivotLow - syminfo.mintick * offsetTicks, text = "▲", xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = aliveColor, size = iconSize)
+            f_reclaimPivotMarkerSlots()
+            if array.size(livePivotMarkers) + array.size(retiredPivotMarkers) < MAX_PIVOT_MARKERS
+                p.marker := label.new(x = p.pivotBar, y = p.pivotLow - syminfo.mintick * offsetTicks, text = "▲", xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = aliveColor, size = iconSize)
+                array.push(livePivotMarkers, p.marker)
         f_removeInt(alivePivotIds, pivotId)
         f_removeInt(pendingBullishPivotIds, pivotId)
         array.push(alivePivotIds, pivotId)
@@ -424,6 +460,7 @@ f_destroyPivot(int pivotId) =>
         if not na(p.marker)
             label.set_text(p.marker, "×")
             label.set_textcolor(p.marker, deadColor)
+            f_retirePivotMarker(p.marker)
         array.set(candidates, pivotId, p)
 
 //=============================================================================
@@ -716,7 +753,9 @@ f_recordHistoricalLiquidityLine(int sectionId, string key, int olderId, int newe
             int midpointBar = int(math.round((olderBar + newerBar) / 2.0))
             int stackIndex = f_nextLabelStackIndex(lineLabelStackCountsByBar, midpointBar)
             float midpointLevel = (level + newerPivotLevel) / 2.0 + syminfo.mintick * f_labelStackStepTicks() * stackIndex
+            f_reserveCategoryLabel(liquidityIdLabels, MAX_LIQUIDITY_ID_LABELS)
             idLabel := label.new(x = midpointBar, y = midpointLevel, text = "L1 #" + str.tostring(sequenceNumber), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level1LineLabelColor, size = size.small)
+            array.push(liquidityIdLabels, idLabel)
         HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, drawing = drawing, idLabel = idLabel)
         array.push(historicalLiquidityLines, liquidity)
     0
@@ -758,7 +797,7 @@ f_removePredecessorLiquidityLines(int sectionId, int promotedOlderPivotId, strin
                 if not na(liquidity.drawing)
                     line.delete(liquidity.drawing)
                 if not na(liquidity.idLabel)
-                    label.delete(liquidity.idLabel)
+                    f_deleteCategoryLabel(liquidityIdLabels, liquidity.idLabel)
                 array.remove(historicalLiquidityLines, lineIndex)
 
 f_rebuildLineLabelStacks() =>
@@ -784,7 +823,7 @@ f_clearSectionLiquidityLines(int sectionId) =>
                 if not na(liquidity.drawing)
                     line.delete(liquidity.drawing)
                 if not na(liquidity.idLabel)
-                    label.delete(liquidity.idLabel)
+                    f_deleteCategoryLabel(liquidityIdLabels, liquidity.idLabel)
                 array.remove(historicalLiquidityLines, lineIndex)
     f_rebuildLineLabelStacks()
 
@@ -854,7 +893,7 @@ f_registerLiquidityPair(int sectionId, int sectionEnd, int olderId, int newerId)
 
 
 f_setScenarioMarker(BullishScenario scenario, string markerText, color clr, float y) =>
-    if not na(scenario.marker)
+    if not na(scenario.marker) and array.includes(scenarioMarkers, scenario.marker)
         int stackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
         label.set_text(scenario.marker, markerText)
         label.set_textcolor(scenario.marker, clr)
@@ -872,7 +911,9 @@ f_openBullishScenarios(bool isRed) =>
                 label marker = na
                 int markerStackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
                 if showBullishScenarios
+                    f_reserveCategoryLabel(scenarioMarkers, MAX_SCENARIO_MARKERS)
                     marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(1, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = scenarioPendingColor, size = size.small)
+                    array.push(scenarioMarkers, marker)
                 int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
                 float sequenceLow = isRed ? low : na
                 int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
@@ -891,7 +932,9 @@ f_openLevel2BullishScenarios(bool isRed) =>
                 label marker = na
                 int markerStackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
                 if showBullishScenarios
+                    f_reserveCategoryLabel(scenarioMarkers, MAX_SCENARIO_MARKERS)
                     marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(2, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level2HistoricalLineColor, size = size.small)
+                    array.push(scenarioMarkers, marker)
                 int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
                 float sequenceLow = isRed ? low : na
                 int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
@@ -1057,16 +1100,20 @@ f_deleteBullishZoneDrawings(BullishZone bullishZone) =>
         box.delete(bullishZone.drawing)
         bullishZone.drawing := na
     if not na(bullishZone.marker)
-        label.delete(bullishZone.marker)
+        f_deleteCategoryLabel(zoneMarkers, bullishZone.marker)
         bullishZone.marker := na
     bullishZone
 
 f_setBullishZoneLabel(BullishZone bullishZone, string suffix, color textColor, int labelBar) =>
+    if not na(bullishZone.marker) and not array.includes(zoneMarkers, bullishZone.marker)
+        bullishZone.marker := na
     if showBullishZones
         int stackIndex = f_nextLabelStackIndex(bullishZoneLabelStackCountsByBar, labelBar)
         float y = bullishZone.upperBoundary + syminfo.mintick * f_labelStackStepTicks() * stackIndex
         if na(bullishZone.marker)
+            f_reserveCategoryLabel(zoneMarkers, MAX_ZONE_MARKERS)
             bullishZone.marker := label.new(x = labelBar, y = y, text = f_bullishZoneText(bullishZone, suffix), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = textColor, size = size.small)
+            array.push(zoneMarkers, bullishZone.marker)
         else
             label.set_x(bullishZone.marker, labelBar)
             label.set_y(bullishZone.marker, y)
@@ -1394,7 +1441,7 @@ f_finalizeClosedLiquiditySections() =>
             LiquiditySection section = array.get(liquiditySections, sectionId)
             // Wait one completed bar so the closing candle's pivot transitions
             // are included before the section is sealed.
-            if not section.active and not section.liquidityFinalized and section.endBar < bar_index
+            if not section.active and not section.liquidityFinalized and section.endBar < bar_index and (na(independentChochBeforePotentialBosSectionId) or sectionId != independentChochBeforePotentialBosSectionId)
                 f_rebuildLiquiditySection(sectionId)
                 section := array.get(liquiditySections, sectionId)
                 section.liquidityFinalized := true
@@ -1473,7 +1520,9 @@ f_recordLevel2HistoricalLiquidityLine(string key, int olderId, int newerId, int 
             // Level 1 IDs stack above their lines; Level 2 IDs stack below,
             // including the first label, to keep the two systems legible.
             float midpointLevel = (level + newerLevel) / 2.0 - syminfo.mintick * f_labelStackStepTicks() * (stackIndex + 1)
+            f_reserveCategoryLabel(liquidityIdLabels, MAX_LIQUIDITY_ID_LABELS)
             idLabel := label.new(x = midpointBar, y = midpointLevel, text = "L2 #" + str.tostring(sequenceNumber), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level2LineLabelColor, size = size.small)
+            array.push(liquidityIdLabels, idLabel)
         HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, drawing = drawing, idLabel = idLabel)
         array.push(level2HistoricalLiquidityLines, liquidity)
     0
@@ -1548,7 +1597,7 @@ f_deleteLevel2HistoricalLiquidityLine(HistoricalLiquidityLine liquidity) =>
     if not na(liquidity.drawing)
         line.delete(liquidity.drawing)
     if not na(liquidity.idLabel)
-        label.delete(liquidity.idLabel)
+        f_deleteCategoryLabel(liquidityIdLabels, liquidity.idLabel)
     0
 
 f_deleteLevel2FormingLiquidityLine(FormingLiquidityLine liquidity) =>
@@ -1598,7 +1647,7 @@ if barstate.isconfirmed and not initialized and bar_index >= directionWindow - 1
                 inferred := side > 0 ? DIR_UP : DIR_DOWN
                 break
     direction := inferred
-    directionSinceIndex := effective - 1
+    directionSinceIndex := bar_index - effective + 1
     anchorIndex := directionSinceIndex
     initialized := true
     dbgDirection := direction
@@ -1748,6 +1797,10 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                 // A pending BoS owns its interval immediately, so sections
                 // never overlap. Keep the prior CHoCH track solely as the
                 // reversal reference until this BoS is replaced or removed.
+                if not na(activeIndependentChochSectionId)
+                    independentChochBeforePotentialBosSectionId := activeIndependentChochSectionId
+                    f_closeSection(activeIndependentChochSectionId, formingLevelLastUpdatedIndex - 1)
+                    activeIndependentChochSectionId := na
                 f_closeActiveBosSections(formingLevelLastUpdatedIndex - 1)
                 activePotentialBosSectionId := f_addBosSection(formingLevelLastUpdatedIndex, false)
                 sectionDataChanged := true
@@ -1815,6 +1868,10 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                     // Re-anchor the preceding iCHoCH endpoint with it.
                     if not na(independentChochBeforePotentialBosSectionId)
                         f_closeSection(independentChochBeforePotentialBosSectionId, formingLevelLastUpdatedIndex - 1)
+                        LiquiditySection preceding = array.get(liquiditySections, independentChochBeforePotentialBosSectionId)
+                        if na(preceding.independentChochDrawing) and preceding.endBar >= preceding.startBar
+                            preceding.independentChochDrawing := f_drawIndependentChochLine(preceding.startBar, independentChochDirection == DIR_DOWN, preceding.endBar)
+                            array.set(liquiditySections, independentChochBeforePotentialBosSectionId, preceding)
                     sectionDataChanged := true
 
         else if bosPhase == PHASE_AWAIT_HUNT
@@ -1888,6 +1945,9 @@ if barstate.isconfirmed
     f_updateBullishZones()
 
     // Stage 2: rebuild Level 1 for the newest section, then reconcile Level 2.
+    // The closed iCHoCH remains provisional while the BoS origin can move.
+    if not na(independentChochBeforePotentialBosSectionId)
+        f_rebuildLiquiditySection(independentChochBeforePotentialBosSectionId)
     int activeLiquiditySectionId = f_latestActiveLiquiditySectionId()
     if not na(activeLiquiditySectionId)
         f_rebuildLiquiditySection(activeLiquiditySectionId)
@@ -1919,28 +1979,41 @@ if barstate.isconfirmed
                     p.runningMaxBar := bar_index
                 bool confirm = false
                 bool invalidate = false
-                if p.phase == WAIT_NEXT
-                    if red
-                        p.phase := BEAR_RED_RUN
-                        if f_lowHunted(low, p.minLow)
+                // Both levels on one candle always invalidate the candidate.
+                if f_highHunted(high, p.maxHigh) and f_lowHunted(low, p.minLow)
+                    invalidate := true
+                else
+                    if p.phase == WAIT_NEXT
+                        if red
+                            p.phase := BEAR_RED_RUN
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                        else if green
+                            p.phase := NORMAL
+                            // The first green candle can resolve the candidate too.
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                            else if f_highHunted(high, p.maxHigh)
+                                invalidate := true
+                    else if p.phase == BEAR_RED_RUN
+                        if red and f_lowHunted(low, p.minLow)
                             confirm := true
-                    else if green
-                        p.phase := NORMAL
-                else if p.phase == BEAR_RED_RUN
-                    if red and f_lowHunted(low, p.minLow)
-                        confirm := true
-                    else if green
-                        p.phase := NORMAL
-                else if p.phase == NORMAL
-                    bool lowHunted = f_lowHunted(low, p.minLow)
-                    bool highHunted = f_highHunted(high, p.maxHigh)
-                    if highHunted and lowHunted
-                        confirm := green
-                        invalidate := not confirm
-                    else if lowHunted
-                        confirm := true
-                    else if highHunted
-                        invalidate := true
+                        else if green
+                            p.phase := NORMAL
+                            // The first green candle can resolve the candidate too.
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                            else if f_highHunted(high, p.maxHigh)
+                                invalidate := true
+                    else if p.phase == NORMAL
+                        bool lowHunted = f_lowHunted(low, p.minLow)
+                        bool highHunted = f_highHunted(high, p.maxHigh)
+                        if highHunted and lowHunted
+                            invalidate := true
+                        else if lowHunted
+                            confirm := true
+                        else if highHunted
+                            invalidate := true
                 array.set(bearishCandidates, pivotId, p)
                 if confirm
                     f_confirmBearishPivot(pivotId)
@@ -2005,28 +2078,41 @@ if barstate.isconfirmed
                     pivotDataChanged := true
                 bool confirm = false
                 bool invalidate = false
-                if p.phase == WAIT_NEXT
-                    if green
-                        p.phase := GREEN_RUN
-                        if f_highHunted(high, p.maxHigh)
+                // Both levels on one candle always invalidate the candidate.
+                if f_highHunted(high, p.maxHigh) and f_lowHunted(low, p.minLow)
+                    invalidate := true
+                else
+                    if p.phase == WAIT_NEXT
+                        if green
+                            p.phase := GREEN_RUN
+                            if f_highHunted(high, p.maxHigh)
+                                confirm := true
+                        else if red
+                            p.phase := NORMAL
+                            // The first red candle can resolve the candidate too.
+                            if f_lowHunted(low, p.minLow)
+                                invalidate := true
+                            else if f_highHunted(high, p.maxHigh)
+                                confirm := true
+                    else if p.phase == GREEN_RUN
+                        if green and f_highHunted(high, p.maxHigh)
                             confirm := true
-                    else if red
-                        p.phase := NORMAL
-                else if p.phase == GREEN_RUN
-                    if green and f_highHunted(high, p.maxHigh)
-                        confirm := true
-                    else if red
-                        p.phase := NORMAL
-                else if p.phase == NORMAL
-                    bool highHunted = f_highHunted(high, p.maxHigh)
-                    bool lowHunted = f_lowHunted(low, p.minLow)
-                    if highHunted and lowHunted
-                        confirm := red
-                        invalidate := not confirm
-                    else if highHunted
-                        confirm := true
-                    else if lowHunted
-                        invalidate := true
+                        else if red
+                            p.phase := NORMAL
+                            // The first red candle can resolve the candidate too.
+                            if f_lowHunted(low, p.minLow)
+                                invalidate := true
+                            else if f_highHunted(high, p.maxHigh)
+                                confirm := true
+                    else if p.phase == NORMAL
+                        bool highHunted = f_highHunted(high, p.maxHigh)
+                        bool lowHunted = f_lowHunted(low, p.minLow)
+                        if highHunted and lowHunted
+                            invalidate := true
+                        else if highHunted
+                            confirm := true
+                        else if lowHunted
+                            invalidate := true
                 array.set(candidates, pivotId, p)
                 if confirm
                     f_confirmPivot(pivotId)

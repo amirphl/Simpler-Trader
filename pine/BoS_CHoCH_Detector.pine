@@ -50,6 +50,8 @@ var float independentLevel = na
 var int independentIndex = na
 var line independentDrawing = na
 var int independentStart = na
+var line independentBeforeBosDrawing = na
+var int independentBeforeBosStart = na
 var float debugBos = na
 var float debugChoch = na
 
@@ -162,6 +164,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
                 [newDrawing, newStart] = f_openIndependent(independentDrawing, independentStart, newIndex, newDirection)
                 independentDrawing := newDrawing
                 independentStart := newStart
+                independentBeforeBosDrawing := na
+                independentBeforeBosStart := na
                 direction := newDirection
                 directionSince := bar_index
                 activeBosId := f_deactivateTrack(activeBosId)
@@ -182,6 +186,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
             [newDrawing, newStart] = f_openIndependent(independentDrawing, independentStart, newIndex, newDirection)
             independentDrawing := newDrawing
             independentStart := newStart
+            independentBeforeBosDrawing := na
+            independentBeforeBosStart := na
             direction := newDirection
             directionSince := bar_index
             phase := WAIT_PULLBACK
@@ -210,9 +216,17 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
             formingLevel := level
             formingLevelIndex := levelIndex
             phase := FORMING
-            [closedDrawing, closedStart] = f_closeIndependent(independentDrawing, independentStart, levelIndex - 1)
-            independentDrawing := closedDrawing
-            independentStart := closedStart
+            if not na(independentDrawing)
+                if levelIndex - 1 >= independentStart
+                    line.set_x2(independentDrawing, levelIndex - 1)
+                    independentBeforeBosDrawing := independentDrawing
+                    independentBeforeBosStart := independentStart
+                else
+                    line.delete(independentDrawing)
+                    independentBeforeBosDrawing := na
+                    independentBeforeBosStart := na
+                independentDrawing := na
+                independentStart := na
         else if phase == FORMING
             if f_resume(direction, bull, bear)
                 formingComplete := bar_index
@@ -229,6 +243,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
                         debugBos := formingLevel
                         debugChoch := chochLevel
                         hasIndependent := false
+                    independentBeforeBosDrawing := na
+                    independentBeforeBosStart := na
                     phase := WAIT_PULLBACK
                     formingStart := na
                     formingLevel := na
@@ -240,6 +256,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
                 if (direction == UP ? candidate > formingLevel : candidate < formingLevel)
                     formingLevel := candidate
                     formingLevelIndex := bar_index
+                    if not na(independentBeforeBosDrawing) and formingLevelIndex - 1 >= independentBeforeBosStart
+                        line.set_x2(independentBeforeBosDrawing, formingLevelIndex - 1)
         else if phase == AWAIT_HUNT and f_bosHunted(direction, formingLevel)
             [passes, chochLevel, chochIndex] = f_bosConfirmation(direction, formingLevelIndex, formingLevel)
             if passes
@@ -252,6 +270,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSince
                 debugBos := formingLevel
                 debugChoch := chochLevel
                 hasIndependent := false
+            independentBeforeBosDrawing := na
+            independentBeforeBosStart := na
             phase := WAIT_PULLBACK
             formingStart := na
             formingLevel := na

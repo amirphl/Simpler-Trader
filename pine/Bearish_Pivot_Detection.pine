@@ -8,8 +8,8 @@ indicator("Bearish Pivot Detector", overlay = true, max_labels_count = 500)
 touchCountsAsHunt = input.bool(false, "Touch counts as hunt")
 aliveColor = input.color(color.red, "Alive pivot color")
 deadColor = input.color(color.lime, "Dead pivot color")
-// This script occupies the innermost bearish-marker lane. The combined
-// structure detector uses a wider default lane.
+// The combined structure script uses the same default marker offset.
+// Change an offset when overlaying both scripts to separate their markers.
 offsetTicks = input.int(12, "Icon offset ticks", minval = 0, tooltip = "Vertical marker lane. Use a different value when this script is overlaid with another bearish-pivot script.")
 iconSizeInput = input.string("Large", "Icon size", options = ["Small", "Normal", "Large", "Huge"])
 showDebug = input.bool(false, "Debug")
@@ -160,33 +160,42 @@ if barstate.isconfirmed
                 bool confirm = false
                 bool invalidate = false
 
-                if p.phase == WAIT_NEXT
-                    if red
-                        p.phase := RED_RUN
-                        if f_lowHunted(low, p.minLow)
-                            confirm := true
-                    else if green
-                        p.phase := NORMAL
-                else if p.phase == RED_RUN
-                    if red
-                        if f_lowHunted(low, p.minLow)
-                            confirm := true
-                    else if green
-                        p.phase := NORMAL
-                else if p.phase == NORMAL
-                    bool lo = f_lowHunted(low, p.minLow)
-                    bool hi = f_highHunted(high, p.maxHigh)
-                    if hi and lo
-                        // Mirror the bullish detector: a green candle is
-                        // low-first, while red and doji are high-first.
-                        if green
-                            confirm := true
-                        else
+                // Both levels on one candle always invalidate the candidate.
+                if f_highHunted(high, p.maxHigh) and f_lowHunted(low, p.minLow)
+                    invalidate := true
+                else
+                    if p.phase == WAIT_NEXT
+                        if red
+                            p.phase := RED_RUN
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                        else if green
+                            p.phase := NORMAL
+                            // The first green candle can resolve the candidate too.
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                            else if f_highHunted(high, p.maxHigh)
+                                invalidate := true
+                    else if p.phase == RED_RUN
+                        if red
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                        else if green
+                            p.phase := NORMAL
+                            // The first green candle can resolve the candidate too.
+                            if f_lowHunted(low, p.minLow)
+                                confirm := true
+                            else if f_highHunted(high, p.maxHigh)
+                                invalidate := true
+                    else if p.phase == NORMAL
+                        bool lo = f_lowHunted(low, p.minLow)
+                        bool hi = f_highHunted(high, p.maxHigh)
+                        if hi and lo
                             invalidate := true
-                    else if lo
-                        confirm := true
-                    else if hi
-                        invalidate := true
+                        else if lo
+                            confirm := true
+                        else if hi
+                            invalidate := true
 
                 // Persist running-high and phase updates before a helper changes
                 // the state, so a stale local PENDING record cannot overwrite
