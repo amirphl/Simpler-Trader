@@ -316,22 +316,88 @@ test("liquidity scenarios follow the first new bearish candidate without an extr
 float testState = na
 float testLinked = na
 float testLow = na
+float testRegionLeft = na
+float testRegionRight = na
+float testRegionTop = na
+float testRegionBottom = na
 if array.size(bullishScenarios) > 0
     BullishScenario scenario = array.get(bullishScenarios, 0)
     testState := scenario.state
     testLinked := na(scenario.linkedPivotId) ? 0 : 1
     testLow := scenario.sequenceLow
+    if not na(scenario.region)
+        testRegionLeft := box.get_left(scenario.region)
+        testRegionRight := box.get_right(scenario.region)
+        testRegionTop := box.get_top(scenario.region)
+        testRegionBottom := box.get_bottom(scenario.region)
 plot(testState, "Test scenario state")
 plot(testLinked, "Test scenario linked")
 plot(testLow, "Test scenario low")
+plot(testRegionLeft, "Test region left")
+plot(testRegionRight, "Test region right")
+plot(testRegionTop, "Test region top")
+plot(testRegionBottom, "Test region bottom")
+plot(array.size(scenarioRegions), "Test region count")
 `);
       const values = (plot) => context.plots[plot].data.slice(1).map((v) => v.value);
       const extend = (expected) => resolved ? [...expected, expected.at(-1)] : expected;
       assert.deepEqual(values("Test scenario state"), extend(fixture.states));
       assert.deepEqual(values("Test scenario linked"), extend(fixture.linked));
       if (fixture.lows) assert.deepEqual(values("Test scenario low"), extend(fixture.lows));
+      assert.deepEqual(values("Test region count"), extend(fixture.states).map((state) => state === 0 ? 0 : 1));
+      for (let i = 0; i < fixture.states.length; i++) {
+        if (fixture.states[i] === 0) {
+          assert.ok(!Number.isFinite(values("Test region left")[i]), "pending scenarios have no rectangle");
+        }
+      }
+      if (resolved) {
+        const interval = fixture.bars.slice(1);
+        for (const [plot, expected] of [
+          ["Test region left", 3600000],
+          ["Test region right", (fixture.bars.length - 1) * 3600000],
+          ["Test region top", Math.max(...interval.map((bar) => bar[1]))],
+          ["Test region bottom", Math.min(...interval.map((bar) => bar[2]))],
+        ]) {
+          assert.deepEqual(values(plot).slice(-2), [expected, expected], `${plot} must freeze at resolution`);
+        }
+      }
     });
   }
+});
+
+test("Type 1 regions and Type 2 zones share a bounded box budget without reviving evicted drawings", async () => {
+  const context = await runPine("Bullish_Scenarios_T2.pine", makeBars(Array.from({length: 5}, () => [10, 11, 9, 10])), (source) =>
+    source.replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 2") + `
+if bar_index == 1
+    box drawing = box.new(left = time, top = high, right = time, bottom = low, xloc = xloc.bar_time)
+    f_registerRegionBox(drawing)
+    label marker = label.new(x = bar_index, y = high, text = "test Type 2")
+    array.push(zoneMarkers, marker)
+    array.push(bullishZones, BullishZone.new(sourceBar = bar_index, createdBar = bar_index, state = BULLISH_ZONE_CONFIRMED, drawing = drawing, marker = marker))
+else if bar_index < 4
+    array.push(bullishScenarios, BullishScenario.new(state = 1, sweepTime = time, regionHigh = high, regionLow = low, region = na))
+    f_drawResolvedScenarioRegions()
+f_trimBullishZoneDrawings()
+float testZoneVisible = 0
+float testZoneState = na
+if array.size(bullishZones) > 0
+    BullishZone zone = array.get(bullishZones, 0)
+    testZoneVisible := na(zone.drawing) ? 0 : 1
+    testZoneState := zone.state
+plot(array.size(retainedRegionBoxes), "Test retained boxes")
+plot(array.size(scenarioRegions), "Test retained Type 1")
+plot(array.size(bullishScenarios), "Test logical Type 1")
+plot(testZoneVisible, "Test Type 2 visible")
+plot(testZoneState, "Test Type 2 state")
+plot(array.size(zoneMarkers), "Test Type 2 labels")
+`);
+  const values = (plot) => context.plots[plot].data.map((v) => v.value);
+  assert.deepEqual(values("Test retained boxes"), [1, 2, 2, 2, 2]);
+  assert.deepEqual(values("Test retained Type 1"), [1, 1, 1, 2, 2]);
+  assert.deepEqual(values("Test logical Type 1"), [1, 1, 2, 3, 3]);
+  assert.deepEqual(values("Test Type 2 visible"), [0, 1, 1, 0, 0]);
+  assert.deepEqual(values("Test Type 2 state").slice(1), [3, 3, 3, 3]);
+  assert.deepEqual(values("Test Type 2 labels"), [0, 1, 1, 0, 0]);
 });
 
 for (const name of structureScriptNames.filter((name) => !richScriptNames.includes(name))) test(`${name}: open iCHoCH marker extends through the live candle`, async () => {

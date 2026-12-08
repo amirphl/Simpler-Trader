@@ -1,5 +1,5 @@
 //@version=6
-indicator("Bullish Liquidity Lines — Levels 1 & 2", overlay = true, max_lines_count = 500, max_labels_count = 500)
+indicator("Bullish Liquidity Lines — Levels 1 & 2", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
 
 // Level 1 matches eligible bullish pivots inside a section; Level 2 matches
 // representatives across sections. A potential BoS opens at its level origin,
@@ -50,6 +50,7 @@ level2FormingLineColor = input.color(color.yellow, "Pending/forming line color",
 level2LineLabelColor = input.color(color.fuchsia, "ID label color", group = "Level 2 liquidity lines")
 
 showBullishScenarios = input.bool(true, "Show bullish scenarios", group = "Bullish scenarios")
+showScenarioRegions = input.bool(true, "Show resolved Type 1 regions", group = "Bullish scenarios")
 scenarioPendingColor = input.color(color.orange, "Pending scenario color", group = "Bullish scenarios")
 scenarioConfirmedColor = input.color(color.lime, "Confirmed scenario color", group = "Bullish scenarios")
 scenarioRejectedColor = input.color(color.red, "Rejected scenario color", group = "Bullish scenarios")
@@ -202,6 +203,10 @@ type BullishScenario
     int targetPivotId
     float targetPivotHigh
     label marker
+    int sweepTime
+    float regionHigh
+    float regionLow
+    box region
 
 //=============================================================================
 // STORAGE
@@ -213,6 +218,9 @@ var array<label> livePivotMarkers = array.new_label()
 var array<label> retiredPivotMarkers = array.new_label()
 var array<label> liquidityIdLabels = array.new_label()
 var array<label> scenarioMarkers = array.new_label()
+var array<box> scenarioRegions = array.new_box()
+var array<box> retainedRegionBoxes = array.new_box()
+int MAX_REGION_BOXES = 500
 int MAX_LIQUIDITY_ID_LABELS = 500
 int MAX_SCENARIO_MARKERS = 500
 int MAX_PIVOT_MARKERS = 500
@@ -860,7 +868,7 @@ f_openBullishScenarios(bool isRed) =>
                 int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
                 float sequenceLow = isRed ? low : na
                 int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
-                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 1, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker)
+                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 1, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker, sweepTime = time, regionHigh = high, regionLow = low, region = na)
                 array.set(nextBullishScenarioSequenceRef, 0, sequenceNumber + 1)
                 array.push(bullishScenarios, scenario)
                 map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
@@ -881,7 +889,7 @@ f_openLevel2BullishScenarios(bool isRed) =>
                 int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
                 float sequenceLow = isRed ? low : na
                 int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
-                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 2, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker)
+                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 2, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker, sweepTime = time, regionHigh = high, regionLow = low, region = na)
                 array.set(nextBullishScenarioSequenceRef, 0, sequenceNumber + 1)
                 array.push(bullishScenarios, scenario)
                 map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
@@ -891,6 +899,8 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
         for scenarioIndex = 0 to array.size(bullishScenarios) - 1
             BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
             if scenario.state == 0 and bar_index > scenario.sweepBar
+                scenario.regionHigh := math.max(scenario.regionHigh, high)
+                scenario.regionLow := math.min(scenario.regionLow, low)
                 bool rejected = false
                 // Follow the detector's first new candidate after the sweep;
                 // no separate scenario red-run/green-run prerequisite is needed.
@@ -969,6 +979,32 @@ f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
                     else if lowSwept
                         scenario.state := 2
                         f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                array.set(bullishScenarios, scenarioIndex, scenario)
+
+f_deleteRegionBox(box drawing) =>
+    int retainedIndex = array.indexof(retainedRegionBoxes, drawing)
+    if retainedIndex >= 0
+        array.remove(retainedRegionBoxes, retainedIndex)
+    box.delete(drawing)
+
+f_registerRegionBox(box drawing) =>
+    array.push(retainedRegionBoxes, drawing)
+    while array.size(retainedRegionBoxes) > MAX_REGION_BOXES
+        box oldest = array.shift(retainedRegionBoxes)
+        int scenarioIndex = array.indexof(scenarioRegions, oldest)
+        if scenarioIndex >= 0
+            array.remove(scenarioRegions, scenarioIndex)
+        box.delete(oldest)
+
+f_drawResolvedScenarioRegions() =>
+    if showScenarioRegions and array.size(bullishScenarios) > 0
+        for scenarioIndex = 0 to array.size(bullishScenarios) - 1
+            BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
+            if scenario.state != 0 and na(scenario.region)
+                color regionColor = scenario.state == 1 ? scenarioConfirmedColor : scenarioRejectedColor
+                scenario.region := box.new(left = scenario.sweepTime, top = scenario.regionHigh, right = time, bottom = scenario.regionLow, xloc = xloc.bar_time, border_color = regionColor, bgcolor = color.new(regionColor, 85))
+                array.push(scenarioRegions, scenario.region)
+                f_registerRegionBox(scenario.region)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
 f_bullishScenarioCount(int state) =>
@@ -1739,6 +1775,7 @@ if barstate.isconfirmed
             if bar_index > p.confirmedBar and f_highHunted(high, p.pivotHigh)
                 f_destroyBearishPivot(pivotId)
     f_resolveScenarioBearishPivots(createdBearishPivotIdThisBar, green)
+    f_drawResolvedScenarioRegions()
 
 plot(showDebug ? dbgDirection : na, "Direction (1 up / -1 down)", display = display.data_window)
 plot(showDebug ? dbgLastBosLevel : na, "Last BOS level", display = display.data_window)
