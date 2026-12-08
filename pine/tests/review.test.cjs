@@ -143,3 +143,179 @@ test("Type 2 zone entry respects the configured touch policy", () => {
   assert.match(source, /bool returnsOnThisBar = high > bullishZone\.upperBoundary and f_lowHunted\(low, bullishZone\.upperBoundary\)/);
   assert.match(source, /else if bullishZone\.state == BULLISH_ZONE_WAIT_ENTRY[\s\S]*?if f_lowHunted\(low, bullishZone\.upperBoundary\)/);
 });
+
+test("first red after a bullish candidate resolves its high and low sweeps", async (t) => {
+  const names = ["Bullish_Pivot_Detection.pine", "Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine", "Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"];
+  for (const name of names) {
+    for (const phase of ["immediate red", "green run", "normal"]) {
+      for (const [label, finalBar, expectedAlive] of [
+        ["high", [10, 13, 8, 9], 1],
+        ["low", [9, 11, 6, 8], 0],
+        ["both", [9, 13, 6, 8], 0],
+      ]) {
+        await t.test(`${name}: ${phase}, ${label} sweep`, async () => {
+          const bars = makeBars([[11, 12, 8, 9], [9, 10, 7, 9.5], ...(phase === "green run" ? [[9.5, 11, 8, 10]] : phase === "normal" ? [[9.5, 11, 8, 9]] : []), finalBar]);
+          const standalone = name === "Bullish_Pivot_Detection.pine";
+          const combined = name === "Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine";
+          const context = await runPine(name, bars, (source) => source + `\nplot(array.size(${standalone || combined ? "alivePivots" : "alivePivotIds"}), "Test alive")\nplot(${combined ? "array.size(pendingPivots)" : `array.size(${standalone ? "pendingPivots" : "pendingBullishPivotIds"})`}, "Test pending")\n`);
+          assert.equal(context.plots["Test alive"].data.at(-1).value, expectedAlive);
+          assert.equal(context.plots["Test pending"].data.at(-1).value, 0);
+        });
+      }
+    }
+  }
+});
+
+test("first green after a bearish candidate resolves its low and high sweeps", async (t) => {
+  const names = ["Bearish_Pivot_Detection.pine", "Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine", "Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"];
+  for (const name of names) {
+    for (const extraRed of [false, true]) {
+      for (const [label, finalBar, expectedAlive] of [
+        ["low", [10, 12, 7, 11], 1],
+        ["high", [11, 14, 9, 12], 0],
+        ["both", [11, 14, 7, 12], 0],
+      ]) {
+        await t.test(`${name}: ${extraRed ? "red run" : "immediate green"}, ${label} sweep`, async () => {
+          const bars = makeBars([[9, 12, 8, 11], [11, 13, 10, 10.5], ...(extraRed ? [[10.5, 12, 9, 10]] : []), finalBar]);
+          const standalone = name === "Bearish_Pivot_Detection.pine";
+          const combined = name === "Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine";
+          const context = await runPine(name, bars, (source) => source + `\nplot(array.size(${standalone || combined ? "alivePivots" : "aliveBearishPivotIds"}), "Test alive")\nplot(${combined ? "array.size(pendingPivots)" : `array.size(${standalone ? "pendingPivots" : "pendingBearishPivotIds"})`}, "Test pending")\n`);
+          assert.equal(context.plots["Test alive"].data.at(-1).value, expectedAlive);
+          assert.equal(context.plots["Test pending"].data.at(-1).value, 0);
+        });
+      }
+    }
+  }
+});
+
+test("combined and standalone structure use the same initial scan anchor", async () => {
+  const bars = makeBars([[10, 15, 9, 11], [11, 12, 9, 10], [10, 12, 9, 11], [11, 11.5, 9, 10], [10, 13, 9.5, 12]]);
+  for (const name of ["BoS_CHoCH_Detector.pine", "Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine", "Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine", "Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {
+    const context = await runPine(name, bars, (source) => source + '\nplot(anchorIndex, "Test anchor")\nplot(formingLevel, "Test level")\nplot(array.size(bosRecords), "Test BoS count")\n');
+    assert.equal(context.plots["Test anchor"].data.at(-1).value, 0, name);
+    assert.equal(context.plots["Test level"].data.at(-1).value, 15, name);
+    assert.equal(context.plots["Test BoS count"].data.at(-1).value, 0, name);
+  }
+});
+
+test("combined pivot and standalone pivot agree across varying candles and marker limits", async () => {
+  const bars = makeVariedBars(300);
+  const contexts = [];
+  for (const name of ["Bullish_Pivot_Detection.pine", "Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine"]) {
+    contexts.push(await runPine(name, bars, (source) => source.replace("int MAX_MARKERS = 500", "int MAX_MARKERS = 2") + '\nplot(array.size(pendingPivots), "Test pending")\nplot(array.size(alivePivots), "Test alive")\nplot(array.size(liveMarkers), "Test live markers")\nplot(array.size(retiredMarkers), "Test retired markers")\n'));
+  }
+  for (const plot of ["Test pending", "Test alive", "Test live markers", "Test retired markers"]) {
+    assert.deepEqual(contexts[0].plots[plot].data.map((v) => v.value), contexts[1].plots[plot].data.map((v) => v.value), plot);
+  }
+});
+
+test("standalone and combined structure move the prior iCHoCH endpoint with the forming origin", async () => {
+  const bars = makeVariedBars(3000);
+  const names = ["BoS_CHoCH_Detector.pine", "Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine"];
+  const results = [];
+  for (const name of names) {
+    const standalone = name === names[0];
+    const drawing = standalone ? "independentBeforeBosDrawing" : "independentChochBeforePotentialBosDrawing";
+    const origin = standalone ? "formingLevelIndex" : "formingLevelLastUpdatedIndex";
+    const context = await runPine(name, bars, (source) => source + `\nplot(not na(${drawing}) ? line.get_x2(${drawing}) : na, "Test endpoint")\nplot(not na(${drawing}) ? ${origin} : na, "Test origin")\n`);
+    results.push(context);
+  }
+  const endpoints = results[0].plots["Test endpoint"].data.map((v) => v.value);
+  const origins = results[0].plots["Test origin"].data.map((v) => v.value);
+  assert.ok(endpoints.some((value, i) => i > 0 && Number.isFinite(value) && Number.isFinite(endpoints[i - 1]) && value !== endpoints[i - 1]), "fixture must move an existing endpoint");
+  for (let i = 0; i < endpoints.length; i++) {
+    if (Number.isFinite(endpoints[i])) assert.equal(endpoints[i], origins[i] - 1);
+  }
+  assert.deepEqual(endpoints, results[1].plots["Test endpoint"].data.map((v) => v.value));
+});
+
+test("combined bearish pivot matches standalone state and marker management", async () => {
+  const bars = makeVariedBars(300);
+  const contexts = [];
+  for (const name of ["Bearish_Pivot_Detection.pine", "Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine"]) {
+    contexts.push(await runPine(name, bars, (source) => source.replace("int MAX_MARKERS = 500", "int MAX_MARKERS = 2") + '\nplot(array.size(pendingPivots), "Test pending")\nplot(array.size(alivePivots), "Test alive")\nplot(array.size(liveMarkers), "Test live markers")\nplot(array.size(retiredMarkers), "Test retired markers")\n'));
+  }
+  for (const plot of ["Test pending", "Test alive", "Test live markers", "Test retired markers"]) {
+    assert.deepEqual(contexts[0].plots[plot].data.map((v) => v.value), contexts[1].plots[plot].data.map((v) => v.value), plot);
+  }
+});
+
+test("liquidity and scenario overlays recycle retired pivot markers", async () => {
+  const ohlc = [];
+  for (let i = 0; i < 8; i++) {
+    const base = 100 - i * 5;
+    ohlc.push([base + 10, base + 11, base + 9, base + 10], [base + 10, base + 12, base + 8, base + 9], [base + 9, base + 13, base + 8, base + 12]);
+  }
+  const bars = makeBars(ohlc);
+  for (const name of ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {
+    const context = await runPine(name, bars, (source) => source.replace("int MAX_PIVOT_MARKERS = 500", "int MAX_PIVOT_MARKERS = 2").replace('input.bool(false, "Show pivot markers"', 'input.bool(true, "Show pivot markers"') + '\nplot(array.size(livePivotMarkers), "Test live")\nplot(array.size(retiredPivotMarkers), "Test retired")\n');
+    const live = context.plots["Test live"].data.map((v) => v.value);
+    const retired = context.plots["Test retired"].data.map((v) => v.value);
+    assert.ok(retired.some((v) => v > 0), name);
+    assert.ok(live.every((v, i) => v + retired[i] <= 2), name);
+  }
+});
+
+test("both-level sweeps invalidate bullish and bearish candidates in every phase", async (t) => {
+  const cases = [
+    {names: ["Bullish_Pivot_Detection.pine", "Bullish_Pivot_Plus_BoS_CHoCH_Detector.pine", "Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"], setup: [[11, 12, 8, 9], [9, 10, 7, 9.5]], sweeps: [[9.5, 13, 6, 10], [10, 13, 6, 9], [9.5, 13, 6, 9.5]], run: [9.5, 11, 8, 10], normal: [9.5, 11, 8, 9], richAlive: "alivePivotIds"},
+    {names: ["Bearish_Pivot_Detection.pine", "Bearish_Pivot_Plus_BoS_CHoCH_Detector.pine", "Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"], setup: [[9, 12, 8, 11], [11, 13, 10, 10.5]], sweeps: [[10, 14, 7, 9], [11, 14, 7, 12], [10, 14, 7, 10]], run: [10.5, 12, 9, 10], normal: [10.5, 12, 9, 11], richAlive: "aliveBearishPivotIds"},
+  ];
+  for (const c of cases) for (const name of c.names) for (const phase of ["waiting", "run", "normal"]) for (const sweep of c.sweeps) {
+    await t.test(`${name}, ${phase}, ${sweep[3] > sweep[0] ? "green" : sweep[3] < sweep[0] ? "red" : "doji"}`, async () => {
+      const bars = makeBars([...c.setup, ...(phase === "normal" ? [c.normal] : phase === "run" ? [c.run] : []), sweep]);
+      const standalone = name.includes("Pivot_Detection") || name.includes("Pivot_Plus");
+      const context = await runPine(name, bars, (source) => source.replace("if barstate.isconfirmed and green and redCount > 0", `if barstate.isconfirmed and green and redCount > 0 and bar_index < ${bars.length - 1}`).replace("if barstate.isconfirmed and red and greenCount > 0", `if barstate.isconfirmed and red and greenCount > 0 and bar_index < ${bars.length - 1}`).replace("if barstate.isconfirmed and red and bearGreenCount > 0", `if barstate.isconfirmed and red and bearGreenCount > 0 and bar_index < ${bars.length - 1}`) + `\nplot(array.size(${standalone ? "alivePivots" : c.richAlive}), "Test alive")\nplot(array.size(${standalone ? "pendingPivots" : c.richAlive === "alivePivotIds" ? "pendingBullishPivotIds" : "pendingBearishPivotIds"}), "Test pending")\n`);
+      assert.equal(context.plots["Test alive"].data.at(-1).value, 0);
+      assert.equal(context.plots["Test pending"].data.at(-1).value, 0);
+    });
+  }
+});
+
+test("label categories retain independent quotas", async () => {
+  const bars = makeBars([[10, 11, 9, 10], [10, 11, 9, 10], [10, 11, 9, 10]]);
+  for (const name of ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {
+    const pools = ["liquidityIdLabels", "scenarioMarkers", ...(name.includes("Scenarios") ? ["zoneMarkers"] : [])];
+    const extra = pools.map((pool) => `f_reserveCategoryLabel(${pool}, 2)\narray.push(${pool}, label.new(bar_index, high, "test"))\nplot(array.size(${pool}), "test ${pool}")`).join("\n");
+    const context = await runPine(name, bars, (source) => source + "\n" + extra + "\n");
+    for (const pool of pools) assert.deepEqual(context.plots[`test ${pool}`].data.map((v) => v.value), [1, 2, 2], `${name}: ${pool}`);
+  }
+});
+
+test("potential BoS closes and updates the preceding iCHoCH section", async (t) => {
+  const bars = makeVariedBars(1500);
+  for (const name of ["Bullish_Liquidity_Lines_v2.pine", "Bullish_Scenarios_T2.pine"]) {
+    await t.test(name, async () => {
+      const context = await runPine(name, bars, (source) => source + `
+int testBeforeId = independentChochBeforePotentialBosSectionId
+int testPotentialId = activePotentialBosSectionId
+float testEnd = na
+float testStart = na
+float testFinalized = na
+float testDrawingEnd = na
+if not na(testBeforeId) and not na(testPotentialId)
+    LiquiditySection testBefore = array.get(liquiditySections, testBeforeId)
+    LiquiditySection testPotential = array.get(liquiditySections, testPotentialId)
+    testEnd := testBefore.endBar
+    testStart := testPotential.startBar
+    testFinalized := testBefore.liquidityFinalized ? 1 : 0
+    testDrawingEnd := not na(testBefore.independentChochDrawing) ? line.get_x2(testBefore.independentChochDrawing) : na
+plot(testEnd, "Test closed end")
+plot(testStart, "Test potential start")
+plot(testFinalized, "Test finalized")
+plot(testDrawingEnd, "Test drawing end")
+plot(not na(activeIndependentChochSectionId) and not na(testPotentialId) ? 1 : 0, "Test overlap")
+`);
+      const get = (plot) => context.plots[plot].data.map((v) => v.value);
+      const ends = get("Test closed end"), starts = get("Test potential start"), finalized = get("Test finalized"), drawings = get("Test drawing end");
+      assert.ok(ends.some(Number.isFinite), "fixture must close an iCHoCH");
+      assert.ok(ends.some((v, i) => i > 0 && Number.isFinite(v) && Number.isFinite(ends[i - 1]) && v !== ends[i - 1]), "fixture must move the boundary");
+      for (let i = 0; i < ends.length; i++) if (Number.isFinite(ends[i])) {
+        assert.equal(ends[i], starts[i] - 1);
+        assert.equal(finalized[i], 0);
+        if (Number.isFinite(drawings[i])) assert.equal(drawings[i], ends[i]);
+      }
+      assert.ok(get("Test overlap").every((v) => v === 0));
+    });
+  }
+});
