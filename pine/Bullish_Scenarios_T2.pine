@@ -60,6 +60,9 @@ bullishZonePendingColor = input.color(color.new(color.orange, 85), "Pending bull
 bullishZoneConfirmedColor = input.color(color.new(color.lime, 85), "Confirmed bullish-zone color", group = "Type 2 bullish zones")
 bullishZonePendingTextColor = input.color(color.orange, "Pending label color", group = "Type 2 bullish zones")
 bullishZoneConfirmedTextColor = input.color(color.lime, "Confirmed label color", group = "Type 2 bullish zones")
+showLiquidityDiagnostics = input.bool(true, "Show Level 1 ownership diagnostics", group = "Debug")
+liquidityDiagnosticLimit = input.int(12, "Recent Level 1 lines to annotate", minval = 1, maxval = 40, group = "Debug")
+liquidityDiagnosticFocusId = input.int(0, "Focus confirmed Level 1 line ID (0 = recent)", minval = 0, group = "Debug")
 showDebug = input.bool(false, "Show debug values in Data Window", group = "Debug")
 
 //=============================================================================
@@ -146,6 +149,7 @@ type LiquiditySection
     int endBar
     bool active
     bool confirmedBos
+    bool independentChoch
     line independentChochDrawing
     bool liquidityDirty
     // Active sections are recomputed on every completed candle. Once a
@@ -188,6 +192,18 @@ type FormingLiquidityLine
     // Pending lines only need to inspect the next confirmed candle.
     int lastEvaluatedBar
     line drawing
+
+type LiquidityDiagnosticLine
+    int sequenceNumber
+    string title
+    int sectionId
+    int olderId
+    int newerId
+    int olderBar
+    int newerBar
+    float olderLevel
+    float newerLevel
+    label nativeLabel
 
 type BearishPivot
     int createdBar
@@ -243,6 +259,8 @@ type BullishZone
 // STORAGE
 //=============================================================================
 
+var array<label> liquidityDiagnosticLabels = array.new_label()
+var table liquidityDiagnosticTable = table.new(position.top_left, 4, liquidityDiagnosticLimit + 4, border_width = 1)
 var array<Pivot> candidates = array.new<Pivot>()
 // Pivot IDs remain stable for liquidity and scenario references.
 var array<label> livePivotMarkers = array.new_label()
@@ -639,6 +657,9 @@ f_closeSection(int sectionId, int endBar) =>
         section.representativeDirty := true
         array.set(liquiditySections, sectionId, section)
 
+// A new structural origin owns the complete suffix from that candle onward.
+// Retain section IDs, but truncate EVERY older overlapping window, including
+// frozen or abandoned potential-BoS sections. Empty windows keep no output.
 f_claimLiquiditySectionStart(int startBar) =>
     if array.size(liquiditySections) > 0
         for sectionId = 0 to array.size(liquiditySections) - 1
@@ -650,7 +671,7 @@ f_claimLiquiditySectionStart(int startBar) =>
 f_addBosSection(int levelOriginBar, bool confirmedBos) =>
     f_claimLiquiditySectionStart(levelOriginBar)
     int sectionId = array.size(liquiditySections)
-    LiquiditySection section = LiquiditySection.new(id = sectionId, startBar = levelOriginBar, endBar = na, active = true, confirmedBos = confirmedBos, independentChochDrawing = na, liquidityDirty = true, liquidityFinalized = false, representativePivotId = na, representativeDirty = true)
+    LiquiditySection section = LiquiditySection.new(id = sectionId, startBar = levelOriginBar, endBar = na, active = true, confirmedBos = confirmedBos, independentChoch = false, independentChochDrawing = na, liquidityDirty = true, liquidityFinalized = false, representativePivotId = na, representativeDirty = true)
     array.push(liquiditySections, section)
     sectionId
 
@@ -659,10 +680,13 @@ f_addIndependentChochSection(int chochStartBar, bool isBullish) =>
     // this record exactly like every other LiquiditySection.
     int sectionId = f_addBosSection(chochStartBar, false)
     LiquiditySection section = array.get(liquiditySections, sectionId)
+    section.independentChoch := true
     section.independentChochDrawing := f_drawIndependentChochLine(chochStartBar, isBullish, bar_index)
     array.set(liquiditySections, sectionId, section)
     sectionId
 
+// Keep each purple marker aligned with its region, including the live candle.
+// Closed regions retain their exclusive boundary before the following section.
 f_syncIndependentChochDrawings() =>
     if array.size(liquiditySections) > 0
         for sectionId = 0 to array.size(liquiditySections) - 1
@@ -1059,6 +1083,7 @@ f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
                         f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
+// Type 1 regions and (in the Type 2 overlay) zone boxes share one FIFO budget.
 f_deleteRegionBox(box drawing) =>
     int retainedIndex = array.indexof(retainedRegionBoxes, drawing)
     if retainedIndex >= 0
@@ -1074,6 +1099,8 @@ f_registerRegionBox(box drawing) =>
             array.remove(scenarioRegions, scenarioIndex)
         box.delete(oldest)
 
+// Freeze one axis-aligned box when either scenario resolution path completes.
+// Time coordinates also support scenarios whose sweep is over 10,000 bars old.
 f_drawResolvedScenarioRegions() =>
     if showScenarioRegions and array.size(bullishScenarios) > 0
         for scenarioIndex = 0 to array.size(bullishScenarios) - 1
@@ -1084,6 +1111,141 @@ f_drawResolvedScenarioRegions() =>
                 array.push(scenarioRegions, scenario.region)
                 f_registerRegionBox(scenario.region)
                 array.set(bullishScenarios, scenarioIndex, scenario)
+
+f_liquiditySectionDiagnosticText(int sectionId) =>
+    string description = "S" + str.tostring(sectionId) + " missing section"
+    if not na(sectionId) and sectionId >= 0 and sectionId < array.size(liquiditySections)
+        LiquiditySection section = array.get(liquiditySections, sectionId)
+        string kind = section.independentChoch ? "iCHoCH" : section.confirmedBos ? "BoS" : "potential BoS"
+        string status = section.active ? "active" : section.liquidityFinalized ? "frozen" : "provisional"
+        int regionEnd = section.active ? bar_index : section.endBar
+        description := "S" + str.tostring(sectionId) + " " + kind + " " + status + " [" + str.tostring(section.startBar) + ".." + str.tostring(regionEnd) + "]"
+    description
+
+f_diagnosticPivotLabel(int pivotId, int pivotBar, float pivotLevel, map<string, bool> drawn, map<int, int> stacks) =>
+    string key = str.tostring(pivotId) + "@" + str.tostring(pivotBar)
+    if not map.contains(drawn, key) and pivotBar >= bar_index - 9999
+        int stack = f_nextLabelStackIndex(stacks, pivotBar)
+        float y = pivotLevel - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * (stack + 1))
+        label marker = label.new(x = pivotBar, y = y, text = "P" + key, xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_up, color = color.new(color.black, 20), textcolor = color.white, size = size.small)
+        array.push(liquidityDiagnosticLabels, marker)
+        map.put(drawn, key, true)
+
+// Snapshot the current retained L1 registry after finalization. Diagnostics do
+// not rematch lines or infer ownership from candle coordinates or line colors.
+f_updateLiquidityDiagnostics() =>
+    if barstate.islast
+        while array.size(liquidityDiagnosticLabels) > 0
+            label.delete(array.pop(liquidityDiagnosticLabels))
+        table.clear(liquidityDiagnosticTable, 0, 0, 3, liquidityDiagnosticLimit + 3)
+        if showLiquidityDiagnostics
+            array<LiquidityDiagnosticLine> records = array.new<LiquidityDiagnosticLine>()
+            if array.size(historicalLiquidityLines) > 0
+                for i = 0 to array.size(historicalLiquidityLines) - 1
+                    HistoricalLiquidityLine ln = array.get(historicalLiquidityLines, i)
+                    // Restore native text before annotating the selected subset.
+                    if not na(ln.idLabel)
+                        label.set_text(ln.idLabel, "L1 #" + str.tostring(ln.sequenceNumber))
+                    array.push(records, LiquidityDiagnosticLine.new(sequenceNumber = ln.sequenceNumber, title = "L1 #" + str.tostring(ln.sequenceNumber) + " confirmed", sectionId = ln.sectionId, olderId = ln.olderPivotId, newerId = ln.newerPivotId, olderBar = ln.olderPivotBar, newerBar = ln.newerPivotBar, olderLevel = ln.level, newerLevel = ln.newerPivotLevel, nativeLabel = ln.idLabel))
+            if array.size(formingLiquidityLines) > 0
+                for i = 0 to array.size(formingLiquidityLines) - 1
+                    FormingLiquidityLine ln = array.get(formingLiquidityLines, i)
+                    array.push(records, LiquidityDiagnosticLine.new(sequenceNumber = 0, title = "L1 ? forming", sectionId = ln.sectionId, olderId = ln.olderPivotId, newerId = ln.newerPivotId, olderBar = ln.olderPivotBar, newerBar = ln.newerPivotBar, olderLevel = ln.level, newerLevel = ln.newerPivotLevel, nativeLabel = na))
+            map<int, int> firstSection = map.new<int, int>()
+            map<string, bool> seenSectionPivot = map.new<string, bool>()
+            map<string, bool> reusedWithin = map.new<string, bool>()
+            map<int, bool> reusedAcross = map.new<int, bool>()
+            array<int> order = array.new_int()
+            if array.size(records) > 0
+                for i = 0 to array.size(records) - 1
+                    LiquidityDiagnosticLine ln = array.get(records, i)
+                    array<int> endpoints = array.from(ln.olderId, ln.newerId)
+                    for endpoint = 0 to 1
+                        int pivotId = array.get(endpoints, endpoint)
+                        if not na(pivotId)
+                            string sectionPivot = str.tostring(ln.sectionId) + ":" + str.tostring(pivotId)
+                            if map.contains(seenSectionPivot, sectionPivot)
+                                map.put(reusedWithin, sectionPivot, true)
+                            map.put(seenSectionPivot, sectionPivot, true)
+                            if map.contains(firstSection, pivotId)
+                                if map.get(firstSection, pivotId) != ln.sectionId
+                                    map.put(reusedAcross, pivotId, true)
+                            else
+                                map.put(firstSection, pivotId, ln.sectionId)
+                    array.push(order, i)
+                    int pos = array.size(order) - 1
+                    while pos > 0
+                        LiquidityDiagnosticLine prior = array.get(records, array.get(order, pos - 1))
+                        if prior.newerBar >= ln.newerBar
+                            break
+                        array.set(order, pos, array.get(order, pos - 1))
+                        pos -= 1
+                    array.set(order, pos, i)
+            // Focus an older pictured line and all current lines sharing either
+            // endpoint, so panning away from the latest bars remains diagnosable.
+            int focusIndex = na
+            if liquidityDiagnosticFocusId > 0 and array.size(records) > 0
+                for i = 0 to array.size(records) - 1
+                    LiquidityDiagnosticLine ln = array.get(records, i)
+                    if ln.sequenceNumber == liquidityDiagnosticFocusId
+                        focusIndex := i
+                        break
+            if liquidityDiagnosticFocusId > 0
+                array<int> focused = array.new_int()
+                if not na(focusIndex)
+                    array.push(focused, focusIndex)
+                    LiquidityDiagnosticLine focus = array.get(records, focusIndex)
+                    if array.size(order) > 0
+                        for pos = 0 to array.size(order) - 1
+                            int index = array.get(order, pos)
+                            LiquidityDiagnosticLine ln = array.get(records, index)
+                            bool sharesPivot = ln.olderId == focus.olderId or ln.olderId == focus.newerId or ln.newerId == focus.olderId or ln.newerId == focus.newerId
+                            if index != focusIndex and sharesPivot
+                                array.push(focused, index)
+                order := focused
+            int shown = math.min(liquidityDiagnosticLimit, array.size(order))
+            color headerColor = color.new(color.gray, 65)
+            color panelColor = color.new(color.black, 15)
+            color warningColor = color.new(color.red, 40)
+            table.cell(liquidityDiagnosticTable, 0, 0, liquidityDiagnosticFocusId == 0 ? "L1 ownership" : "L1 focus #" + str.tostring(liquidityDiagnosticFocusId) + (na(focusIndex) ? " missing" : ""), text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 1, 0, syminfo.tickerid + " / " + timeframe.period, text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 2, 0, "bar " + str.tostring(bar_index), text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 3, 0, touchCountsAsHunt ? "touch hunts" : "strict hunts", text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 0, 1, "All L1: " + str.tostring(array.size(records)), text_color = color.white, bgcolor = panelColor)
+            table.cell(liquidityDiagnosticTable, 1, 1, "Same S reuse: " + str.tostring(map.size(reusedWithin)), text_color = color.white, bgcolor = map.size(reusedWithin) > 0 ? warningColor : panelColor)
+            table.cell(liquidityDiagnosticTable, 2, 1, "Cross S reuse: " + str.tostring(map.size(reusedAcross)), text_color = color.white, bgcolor = map.size(reusedAcross) > 0 ? warningColor : panelColor)
+            table.cell(liquidityDiagnosticTable, 3, 1, "Showing: " + str.tostring(shown), text_color = color.white, bgcolor = panelColor)
+            table.cell(liquidityDiagnosticTable, 0, 2, "Line / state", text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 1, 2, "Section / state / region", text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 2, 2, "Older P@bar", text_color = color.white, bgcolor = headerColor)
+            table.cell(liquidityDiagnosticTable, 3, 2, "Newer P@bar", text_color = color.white, bgcolor = headerColor)
+            map<string, bool> drawnPivots = map.new<string, bool>()
+            map<int, int> pivotStacks = map.new<int, int>()
+            map<int, int> lineStacks = map.new<int, int>()
+            if shown > 0
+                for row = 0 to shown - 1
+                    LiquidityDiagnosticLine ln = array.get(records, array.get(order, row))
+                    string olderText = "P" + str.tostring(ln.olderId) + "@" + str.tostring(ln.olderBar)
+                    string newerText = "P" + str.tostring(ln.newerId) + "@" + str.tostring(ln.newerBar)
+                    string sectionText = f_liquiditySectionDiagnosticText(ln.sectionId)
+                    table.cell(liquidityDiagnosticTable, 0, row + 3, ln.title, text_color = color.aqua, bgcolor = panelColor)
+                    table.cell(liquidityDiagnosticTable, 1, row + 3, sectionText, text_color = color.white, bgcolor = panelColor)
+                    table.cell(liquidityDiagnosticTable, 2, row + 3, olderText, text_color = color.white, bgcolor = panelColor)
+                    table.cell(liquidityDiagnosticTable, 3, row + 3, newerText, text_color = color.white, bgcolor = panelColor)
+                    if not na(ln.nativeLabel)
+                        label.set_text(ln.nativeLabel, "")
+                    int midpoint = int(math.round((ln.olderBar + ln.newerBar) / 2.0))
+                    if midpoint >= bar_index - 9999
+                        int stack = f_nextLabelStackIndex(lineStacks, midpoint)
+                        float y = (ln.olderLevel + ln.newerLevel) / 2.0 + syminfo.mintick * f_labelStackStepTicks() * (stack + 1)
+                        label marker = label.new(x = midpoint, y = y, text = ln.title + " | S" + str.tostring(ln.sectionId) + "\nP" + str.tostring(ln.olderId) + " -> P" + str.tostring(ln.newerId), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_down, color = color.new(color.black, 20), textcolor = color.aqua, size = size.small)
+                        array.push(liquidityDiagnosticLabels, marker)
+                    f_diagnosticPivotLabel(ln.olderId, ln.olderBar, ln.olderLevel, drawnPivots, pivotStacks)
+                    f_diagnosticPivotLabel(ln.newerId, ln.newerBar, ln.newerLevel, drawnPivots, pivotStacks)
+            table.cell(liquidityDiagnosticTable, 0, shown + 3, "S = section ID", text_color = color.white, bgcolor = panelColor)
+            table.cell(liquidityDiagnosticTable, 1, shown + 3, "Ranges inclusive; all L1 counted", text_color = color.white, bgcolor = panelColor)
+            table.cell(liquidityDiagnosticTable, 2, shown + 3, "P = candidate ID", text_color = color.white, bgcolor = panelColor)
+            table.cell(liquidityDiagnosticTable, 3, shown + 3, "@ = candle index", text_color = color.white, bgcolor = panelColor)
 
 f_bullishScenarioCount(int state) =>
     int count = 0
@@ -1184,6 +1346,7 @@ f_setBullishZoneLabel(BullishZone bullishZone, string suffix, color textColor, i
             label.set_textcolor(bullishZone.marker, textColor)
     bullishZone
 
+// Box eviction removes drawings only; logical Type 2 states stay independent.
 f_trimBullishZoneDrawings() =>
     if array.size(bullishZones) > 0
         for i = 0 to array.size(bullishZones) - 1
@@ -1480,6 +1643,8 @@ f_rebuildLiquiditySection(int sectionId) =>
         section.liquidityDirty := false
         array.set(liquiditySections, sectionId, section)
 
+// Remove out-of-window lines before rebuilding the new owner or refreshing
+// Level 2. A revised closed section is sealed again after current-bar pivots.
 f_rebuildDirtyClosedLiquiditySections() =>
     if array.size(liquiditySections) > 0
         for sectionId = 0 to array.size(liquiditySections) - 1
@@ -1739,9 +1904,9 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
                     if bosId == newestBosId
                         newestHunted := true
         if newestHunted
-            // The forming section has already been live since its level was
-            // found. An iCHoCH invalidates it at the bar before this boundary;
-            // do not add a second, retroactive copy of the same section.
+            // End the live potential section. The new iCHoCH constructor
+            // below reconciles its retrospective origin against every prior
+            // owner, including this now-closed potential section.
             if not na(activePotentialBosSectionId)
                 f_closeSection(activePotentialBosSectionId, bar_index - 1)
                 activePotentialBosSectionId := na
@@ -1755,6 +1920,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             independentChochLevel := independentLevel
             independentChochCandleIndex := independentIndex
             independentChochDirection := newDirection
+            // The new section claims its structural range and truncates all
+            // prior owners, including already-closed potential BoS sections.
             activeIndependentChochSectionId := f_addIndependentChochSection(independentIndex, newDirection == DIR_DOWN)
             independentChochBeforePotentialBosSectionId := na
             sectionDataChanged := true
@@ -1794,6 +1961,8 @@ if barstate.isconfirmed and initialized and bar_index >= directionSinceIndex
             independentChochLevel := independentLevel
             independentChochCandleIndex := independentIndex
             independentChochDirection := newDirection
+            // The shared constructor also reconciles earlier frozen owners
+            // when this iCHoCH's structural origin reaches back into history.
             activeIndependentChochSectionId := f_addIndependentChochSection(independentIndex, newDirection == DIR_DOWN)
             independentChochBeforePotentialBosSectionId := na
             sectionDataChanged := true
@@ -2217,7 +2386,11 @@ if barstate.isconfirmed
     f_resolveScenarioBearishPivots(createdBearishPivotIdThisBar, green)
     f_drawResolvedScenarioRegions()
     f_trimBullishZoneDrawings()
+
+    // Seal sections on their structural closing/resolution bar, after pivots.
     f_finalizeClosedLiquiditySections()
+
+f_updateLiquidityDiagnostics()
 
 plot(showDebug ? dbgDirection : na, "Direction (1 up / -1 down)", display = display.data_window)
 plot(showDebug ? dbgLastBosLevel : na, "Last BOS level", display = display.data_window)

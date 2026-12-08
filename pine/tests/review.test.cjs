@@ -147,6 +147,7 @@ test("the local chart lists every Pine script and documentation uses current fil
   }
 });
 
+
 test("Type 2 zone entry respects the configured touch policy", () => {
   const source = readSource("Bullish_Scenarios_T2.pine");
   assert.match(source, /bool returnsOnThisBar = high > bullishZone\.upperBoundary and f_lowHunted\(low, bullishZone\.upperBoundary\)/);
@@ -365,6 +366,62 @@ plot(array.size(scenarioRegions), "Test region count")
   }
 });
 
+for (const name of richScriptNames) test(`${name}: ownership diagnostics distinguish within-section and cross-section pivot reuse`, async () => {
+  const fixture = `
+if barstate.islast
+    array.clear(historicalLiquidityLines)
+    array.clear(formingLiquidityLines)
+    array.clear(liquiditySections)
+    int bosId = f_addBosSection(0, true)
+    int chochId = f_addIndependentChochSection(0, false)
+    f_closeSection(bosId, 3)
+    LiquiditySection bosSection = array.get(liquiditySections, bosId)
+    bosSection.liquidityFinalized := true
+    array.set(liquiditySections, bosId, bosSection)
+    array.push(historicalLiquidityLines, HistoricalLiquidityLine.new(sequenceNumber = 41, sectionId = bosId, olderPivotId = 1, newerPivotId = 2, olderPivotBar = 0, newerPivotBar = 1, level = 9.0, newerPivotLevel = 9.2))
+    array.push(historicalLiquidityLines, HistoricalLiquidityLine.new(sequenceNumber = 42, sectionId = bosId, olderPivotId = 2, newerPivotId = 3, olderPivotBar = 1, newerPivotBar = 2, level = 9.2, newerPivotLevel = 9.4))
+    array.push(formingLiquidityLines, FormingLiquidityLine.new(sectionId = chochId, olderPivotId = 2, newerPivotId = 4, olderPivotBar = 1, newerPivotBar = 3, level = 9.2, newerPivotLevel = 9.6))
+    f_updateLiquidityDiagnostics()
+`;
+  const bars = makeBars(Array.from({length: 5}, () => [10, 11, 9, 10]));
+  const context = await runPine(name, bars, (source) => source + fixture);
+  const tableText = JSON.stringify(context.plots.__tables__.data);
+  const labelText = JSON.stringify(context.plots.__labels__.data);
+  for (const text of ["Same S reuse: 1", "Cross S reuse: 1", "All L1: 3", "S0 BoS frozen [0..3]", "S1 iCHoCH active [0..4]", "P2@1", "L1 ? forming"]) {
+    assert.ok(tableText.includes(text), text);
+  }
+  assert.ok(labelText.includes("L1 #41 confirmed | S0"));
+  assert.ok(labelText.includes("P1 -> P2"));
+  assert.ok(labelText.includes("P2 -> P3"));
+  assert.ok(labelText.includes("P2 -> P4"));
+
+  // The display cap must not hide reuse from the counts over the full registry.
+  const limited = await runPine(name, bars, (source) => source.replace('input.int(12, "Recent Level 1 lines to annotate"', 'input.int(1, "Recent Level 1 lines to annotate"') + fixture);
+  const limitedTable = JSON.stringify(limited.plots.__tables__.data);
+  assert.ok(limitedTable.includes("Showing: 1"));
+  assert.ok(limitedTable.includes("Same S reuse: 1"));
+  assert.ok(limitedTable.includes("Cross S reuse: 1"));
+  assert.ok(limitedTable.includes("L1 ? forming"), "the newest endpoint must be displayed first");
+  assert.ok(!limitedTable.includes("L1 #41 confirmed"));
+
+  const focused = await runPine(name, bars, (source) => source
+    .replace('input.int(12, "Recent Level 1 lines to annotate"', 'input.int(1, "Recent Level 1 lines to annotate"')
+    .replace('input.int(0, "Focus confirmed Level 1 line ID (0 = recent)"', 'input.int(41, "Focus confirmed Level 1 line ID (0 = recent)"') + fixture);
+  const focusedTable = JSON.stringify(focused.plots.__tables__.data);
+  assert.ok(focusedTable.includes("L1 focus #41"));
+  assert.ok(focusedTable.includes("L1 #41 confirmed"), "an older focused line must take priority over newer lines");
+  assert.ok(!focusedTable.includes("L1 ? forming"));
+});
+
+for (const name of richScriptNames) test(`${name}: ownership diagnostics preserve ordinary indicator outputs`, async () => {
+  const bars = makeVariedBars(150);
+  const enabled = await runPine(name, bars, enableDebug);
+  const disabled = await runPine(name, bars, (source) => enableDebug(source).replace('input.bool(true, "Show Level 1 ownership diagnostics"', 'input.bool(false, "Show Level 1 ownership diagnostics"'));
+  for (const [title, plot] of Object.entries(enabled.plots)) {
+    if (!title.startsWith("__")) assert.deepEqual(plot.data, disabled.plots[title].data, title);
+  }
+});
+
 test("Type 1 regions and Type 2 zones share a bounded box budget without reviving evicted drawings", async () => {
   const context = await runPine("Bullish_Scenarios_T2.pine", makeBars(Array.from({length: 5}, () => [10, 11, 9, 10])), (source) =>
     source.replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 2") + `
@@ -543,6 +600,7 @@ if barstate.islast
     plot(snapshot.state, "Test snapshot state")
     plot(snapshot.sourceLineKey == oldSource.key and snapshot.liquidityLevel == oldSource.level and snapshot.sourceLineSequenceNumber == oldSource.sequenceNumber ? 1 : 0, "Test snapshot preserved")
     plot(map.contains(scenarioSequenceBySourceLineKey, oldSource.key) ? 1 : 0, "Test source remains used")
+    f_updateLiquidityDiagnostics()
 `);
     const last = (title) => context.plots[title].data.at(-1).value;
     assert.equal(last("Test old endpoint"), origin - 1);
@@ -555,6 +613,7 @@ if barstate.islast
     assert.equal(last("Test snapshot state"), 0);
     assert.equal(last("Test snapshot preserved"), 1);
     assert.equal(last("Test source remains used"), 1);
+    assert.ok(JSON.stringify(context.plots.__tables__.data).includes("Cross S reuse: 0"));
   });
 });
 
