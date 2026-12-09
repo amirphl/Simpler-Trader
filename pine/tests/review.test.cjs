@@ -749,3 +749,80 @@ plot(not na(activeIndependentChochSectionId) and not na(testPotentialId) ? 1 : 0
     });
   }
 });
+
+for (const name of richScriptNames) test(`${name}: Level 1 matches neighboring alive pivots newest first`, async (t) => {
+  for (const [label, lows, highs, expected] of [
+    ["both pairs qualify", [10, 11, 12, 13], [20, 21, 22, 23], [[2, 3], [0, 1]]],
+    ["failed newest pair skips its newer pivot", [10, 11, 12, 20], [15, 15, 15, 21], [[1, 2]]],
+  ]) await t.test(label, async () => {
+    const bars = makeBars(lows.map((low, i) => [low, highs[i], low, highs[i]]));
+    const context = await runPine(name, bars, (source) => source + `
+if barstate.islast
+    array.clear(liquiditySections)
+    array.clear(candidates)
+    array.clear(activeBullishPivotIds)
+    array.clear(historicalLiquidityLines)
+    array.clear(formingLiquidityLines)
+    for i = 0 to 3
+        float level = low[bar_index - i]
+        array.push(candidates, Pivot.new(createdBar = i, minLow = level, minLowBar = i, runningMin = level, runningMinBar = i, pivotLow = level, pivotBar = i, state = ALIVE, phase = NORMAL, confirmedBar = i, hunted = false))
+        array.push(activeBullishPivotIds, i)
+    int sectionId = f_addBosSection(0, false)
+    f_rebuildLiquiditySection(sectionId)
+    int pairCode = 0
+    if array.size(historicalLiquidityLines) > 0
+        for i = 0 to array.size(historicalLiquidityLines) - 1
+            HistoricalLiquidityLine ln = array.get(historicalLiquidityLines, i)
+            pairCode += (ln.olderPivotId * 4 + ln.newerPivotId + 1) * int(math.pow(16, i))
+    plot(array.size(historicalLiquidityLines), "Test pair count")
+    plot(pairCode, "Test pair code")
+`);
+    const last = (title) => context.plots[title].data.at(-1).value;
+    assert.equal(last("Test pair count"), expected.length);
+    assert.equal(last("Test pair code"), expected.reduce((sum, [a, b], i) => sum + (a * 4 + b + 1) * 16 ** i, 0));
+  });
+});
+
+for (const name of richScriptNames) test(`${name}: resolved Type 1 connector uses the saved source and follows box retention`, async () => {
+  const context = await runPine(name, makeBars([[10, 12, 9, 11], [11, 13, 10, 12], [12, 14, 11, 13]]), (source) =>
+    source.replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 1") + `
+if barstate.islast
+    array.push(bullishScenarios, BullishScenario.new(state = 1, sourcePivotTime = 0, liquidityLevel = 9, sweepTime = 3600000, regionHigh = 13, regionLow = 10, region = na))
+    f_drawResolvedScenarioRegions()
+    line connector = array.get(scenarioRegionConnectors, 0)
+    float x1 = line.get_x1(connector)
+    float x2 = line.get_x2(connector)
+    float y1 = line.get_y1(connector)
+    float y2 = line.get_y2(connector)
+    box replacement = box.new(left = time, top = high, right = time, bottom = low, xloc = xloc.bar_time)
+    f_registerRegionBox(replacement)
+    plot(x1, "Test connector x1")
+    plot(x2, "Test connector x2")
+    plot(y1, "Test connector y1")
+    plot(y2, "Test connector y2")
+    plot(array.size(scenarioRegionConnectors), "Test connectors retained")
+`);
+  const last = (title) => context.plots[title].data.at(-1).value;
+  assert.equal(last("Test connector x1"), 0);
+  assert.equal(last("Test connector x2"), 3600000);
+  assert.equal(last("Test connector y1"), 9);
+  assert.equal(last("Test connector y2"), 10);
+  assert.equal(last("Test connectors retained"), 0);
+});
+
+for (const name of richScriptNames) test(`${name}: Type 1 scenario labels clear the event candle`, async () => {
+  const context = await runPine(name, makeBars([[10, 12, 9, 11], [11, 20, 5, 12]]), (source) => source.replaceAll("syminfo.mintick", "0.01") + `
+if barstate.islast
+    label marker = label.new(bar_index, 10, "test")
+    array.push(scenarioMarkers, marker)
+    BullishScenario scenario = BullishScenario.new(marker = marker)
+    f_setScenarioMarker(scenario, "rejected", color.red, false)
+    float below = label.get_y(marker)
+    f_setScenarioMarker(scenario, "confirmed", color.green, true)
+    float above = label.get_y(marker)
+    plot(below, "Test marker below")
+    plot(above, "Test marker above")
+`);
+  assert.ok(context.plots["Test marker below"].data.at(-1).value <= 5, JSON.stringify(context.plots["Test marker below"].data));
+  assert.ok(context.plots["Test marker above"].data.at(-1).value >= 20);
+});

@@ -169,6 +169,7 @@ type HistoricalLiquidityLine
     int olderPivotId
     int newerPivotId
     int olderPivotBar
+    int olderPivotTime
     int newerPivotBar
     float level
     float newerPivotLevel
@@ -184,6 +185,7 @@ type FormingLiquidityLine
     int olderPivotId
     int newerPivotId
     int olderPivotBar
+    int olderPivotTime
     int newerPivotBar
     float level
     float newerPivotLevel
@@ -233,6 +235,7 @@ type BullishScenario
     float targetPivotHigh
     label marker
     int sweepTime
+    int sourcePivotTime
     float regionHigh
     float regionLow
     box region
@@ -268,6 +271,7 @@ var array<label> retiredPivotMarkers = array.new_label()
 var array<label> liquidityIdLabels = array.new_label()
 var array<label> scenarioMarkers = array.new_label()
 var array<box> scenarioRegions = array.new_box()
+var array<line> scenarioRegionConnectors = array.new_line()
 var array<box> retainedRegionBoxes = array.new_box()
 int MAX_REGION_BOXES = 500
 var array<label> zoneMarkers = array.new_label()
@@ -542,6 +546,10 @@ f_newestEligibleBearishPivotAbove(float liquidityLevel) =>
 f_offsetFromAbsIndex(int absIndex) =>
     bar_index - absIndex
 
+f_timeAt(int absIndex) =>
+    int offset = f_offsetFromAbsIndex(absIndex)
+    offset >= 0 and offset <= bar_index and offset <= 5000 ? time[offset] : na
+
 f_highAt(int absIndex) =>
     int offset = f_offsetFromAbsIndex(absIndex)
     // Pine history references cannot reach farther than 5,000 bars back.
@@ -809,7 +817,7 @@ f_recordHistoricalLiquidityLine(int sectionId, string key, int olderId, int newe
             f_reserveCategoryLabel(liquidityIdLabels, MAX_LIQUIDITY_ID_LABELS)
             idLabel := label.new(x = midpointBar, y = midpointLevel, text = "L1 #" + str.tostring(sequenceNumber), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level1LineLabelColor, size = size.small)
             array.push(liquidityIdLabels, idLabel)
-        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, drawing = drawing, idLabel = idLabel)
+        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, olderPivotTime = f_timeAt(olderBar), newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, drawing = drawing, idLabel = idLabel)
         array.push(historicalLiquidityLines, liquidity)
     0
 
@@ -940,18 +948,20 @@ f_registerLiquidityPair(int sectionId, int sectionEnd, int olderId, int newerId)
             line drawing = na
             if showLevel1LiquidityLines
                 drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = newerPivotLevel, xloc = xloc.bar_index, extend = extend.none, color = level1FormingLineColor, style = line.style_dashed, width = level1LiquidityLineWidth)
-            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, sweepHigh = sweepHigh, lastEvaluatedBar = sectionEnd, drawing = drawing)
+            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, sectionId = sectionId, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, olderPivotTime = f_timeAt(olderBar), newerPivotBar = newerBar, level = level, newerPivotLevel = newerPivotLevel, sweepHigh = sweepHigh, lastEvaluatedBar = sectionEnd, drawing = drawing)
             array.push(formingLiquidityLines, forming)
     0
 
 
-f_setScenarioMarker(BullishScenario scenario, string markerText, color clr, float y) =>
+f_setScenarioMarker(BullishScenario scenario, string markerText, color clr, bool above) =>
     if not na(scenario.marker) and array.includes(scenarioMarkers, scenario.marker)
         int stackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
         label.set_text(scenario.marker, markerText)
         label.set_textcolor(scenario.marker, clr)
         label.set_x(scenario.marker, bar_index)
-        label.set_y(scenario.marker, y - syminfo.mintick * f_labelStackStepTicks() * stackIndex)
+        float distance = syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * stackIndex)
+        label.set_y(scenario.marker, above ? high + distance : low - distance)
+        label.set_style(scenario.marker, above ? label.style_label_down : label.style_label_up)
 
 f_scenarioMarkerText(int sourceLevel, int lineSequenceNumber, string status) =>
     (sourceLevel == 2 ? "BL2" : "BL1") + status + " #" + str.tostring(lineSequenceNumber)
@@ -965,12 +975,12 @@ f_openBullishScenarios(bool isRed) =>
                 int markerStackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
                 if showBullishScenarios
                     f_reserveCategoryLabel(scenarioMarkers, MAX_SCENARIO_MARKERS)
-                    marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(1, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = scenarioPendingColor, size = size.small)
+                    marker := label.new(x = bar_index, y = low - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(1, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_up, color = color.new(color.black, 100), textcolor = scenarioPendingColor, size = size.small)
                     array.push(scenarioMarkers, marker)
                 int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
                 float sequenceLow = isRed ? low : na
                 int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
-                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 1, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker, sweepTime = time, regionHigh = high, regionLow = low, region = na)
+                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 1, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker, sweepTime = time, sourcePivotTime = liquidity.olderPivotTime, regionHigh = high, regionLow = low, region = na)
                 array.set(nextBullishScenarioSequenceRef, 0, sequenceNumber + 1)
                 array.push(bullishScenarios, scenario)
                 map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
@@ -986,12 +996,12 @@ f_openLevel2BullishScenarios(bool isRed) =>
                 int markerStackIndex = f_nextLabelStackIndex(scenarioLabelStackCountsByBar, bar_index)
                 if showBullishScenarios
                     f_reserveCategoryLabel(scenarioMarkers, MAX_SCENARIO_MARKERS)
-                    marker := label.new(x = bar_index, y = liquidity.level - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(2, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level2HistoricalLineColor, size = size.small)
+                    marker := label.new(x = bar_index, y = low - syminfo.mintick * (offsetTicks + f_labelStackStepTicks() * markerStackIndex), text = f_scenarioMarkerText(2, liquidity.sequenceNumber, "?"), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_up, color = color.new(color.black, 100), textcolor = level2HistoricalLineColor, size = size.small)
                     array.push(scenarioMarkers, marker)
                 int phase = isRed ? SCENARIO_RED_RUN : SCENARIO_WAIT_RED
                 float sequenceLow = isRed ? low : na
                 int sequenceNumber = array.get(nextBullishScenarioSequenceRef, 0)
-                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 2, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker, sweepTime = time, regionHigh = high, regionLow = low, region = na)
+                BullishScenario scenario = BullishScenario.new(sequenceNumber = sequenceNumber, sourceLineKey = liquidity.key, sourceLineSequenceNumber = liquidity.sequenceNumber, sourceLevel = 2, liquidityLevel = liquidity.level, sweepBar = bar_index, sequenceLow = sequenceLow, phase = phase, pivotTriggerBar = na, linkedPivotId = na, state = 0, targetPivotId = na, targetPivotHigh = na, marker = marker, sweepTime = time, sourcePivotTime = liquidity.olderPivotTime, regionHigh = high, regionLow = low, region = na)
                 array.set(nextBullishScenarioSequenceRef, 0, sequenceNumber + 1)
                 array.push(bullishScenarios, scenario)
                 map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
@@ -1036,7 +1046,7 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
                 // resolved after its lifecycle update on this same candle.
                 if rejected
                     scenario.state := 2
-                    f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                    f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, false)
                 else if scenario.phase != SCENARIO_AWAIT_PIVOT
                     int targetId = f_newestEligibleBearishPivotAbove(scenario.liquidityLevel)
                     if not na(targetId)
@@ -1046,7 +1056,7 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
                             scenario.state := 1
                             scenario.targetPivotId := targetId
                             scenario.targetPivotHigh := targetHigh
-                            f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "✓"), scenarioConfirmedColor, targetHigh + syminfo.mintick * offsetTicks)
+                            f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "✓"), scenarioConfirmedColor, true)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
 // Resolve the first new bearish candidate observed after the source sweep.
@@ -1072,15 +1082,15 @@ f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
                         scenario.state := confirm ? 1 : 2
                         scenario.targetPivotId := scenario.linkedPivotId
                         scenario.targetPivotHigh := pivot.maxHigh
-                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, confirm ? "✓" : "×"), confirm ? scenarioConfirmedColor : scenarioRejectedColor, confirm ? pivot.maxHigh + syminfo.mintick * offsetTicks : scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, confirm ? "✓" : "×"), confirm ? scenarioConfirmedColor : scenarioRejectedColor, confirm)
                     else if pivot.state == ALIVE
                         scenario.state := 2
                         scenario.targetPivotId := scenario.linkedPivotId
                         scenario.targetPivotHigh := pivot.pivotHigh
-                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, false)
                     else if lowSwept
                         scenario.state := 2
-                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, scenario.sequenceLow - syminfo.mintick * offsetTicks)
+                        f_setScenarioMarker(scenario, f_scenarioMarkerText(scenario.sourceLevel, scenario.sourceLineSequenceNumber, "×"), scenarioRejectedColor, false)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
 // Type 1 regions and (in the Type 2 overlay) zone boxes share one FIFO budget.
@@ -1097,6 +1107,9 @@ f_registerRegionBox(box drawing) =>
         int scenarioIndex = array.indexof(scenarioRegions, oldest)
         if scenarioIndex >= 0
             array.remove(scenarioRegions, scenarioIndex)
+            line connector = array.remove(scenarioRegionConnectors, scenarioIndex)
+            if not na(connector)
+                line.delete(connector)
         box.delete(oldest)
 
 // Freeze one axis-aligned box when either scenario resolution path completes.
@@ -1109,6 +1122,11 @@ f_drawResolvedScenarioRegions() =>
                 color regionColor = scenario.state == 1 ? scenarioConfirmedColor : scenarioRejectedColor
                 scenario.region := box.new(left = scenario.sweepTime, top = scenario.regionHigh, right = time, bottom = scenario.regionLow, xloc = xloc.bar_time, border_color = regionColor, bgcolor = color.new(regionColor, 85))
                 array.push(scenarioRegions, scenario.region)
+                line connector = na
+                if not na(scenario.sourcePivotTime)
+                    float edgeLevel = math.max(scenario.regionLow, math.min(scenario.regionHigh, scenario.liquidityLevel))
+                    connector := line.new(x1 = scenario.sourcePivotTime, y1 = scenario.liquidityLevel, x2 = scenario.sweepTime, y2 = edgeLevel, xloc = xloc.bar_time, color = regionColor)
+                array.push(scenarioRegionConnectors, connector)
                 f_registerRegionBox(scenario.region)
                 array.set(bullishScenarios, scenarioIndex, scenario)
 
@@ -1622,24 +1640,22 @@ f_rebuildLiquiditySection(int sectionId) =>
             for livePos = 0 to array.size(activeBullishPivotIds) - 1
                 int pivotId = array.get(activeBullishPivotIds, livePos)
                 Pivot pivot = array.get(candidates, pivotId)
-                if f_pivotIsEligible(pivot, section.startBar, sectionEnd)
+                if pivot.state == ALIVE and f_pivotIsEligible(pivot, section.startBar, sectionEnd)
                     array.push(eligiblePivotIds, pivotId)
         f_sortPivotIdsByCandle(eligiblePivotIds)
         int eligibleCount = array.size(eligiblePivotIds)
         if eligibleCount >= 2
-            array<bool> consumed = array.new_bool(eligibleCount, false)
-            for newerPos = eligibleCount - 1 to 1
-                if not array.get(consumed, newerPos)
-                    int newerId = array.get(eligiblePivotIds, newerPos)
-                    bool matched = false
-                    for olderPos = newerPos - 1 to 0
-                        if not matched and not array.get(consumed, olderPos)
-                            int olderId = array.get(eligiblePivotIds, olderPos)
-                            if f_pairIsValid(olderId, newerId)
-                                f_registerLiquidityPair(sectionId, sectionEnd, olderId, newerId)
-                                array.set(consumed, olderPos, true)
-                                array.set(consumed, newerPos, true)
-                                matched := true
+            // Only neighboring alive pivots are candidates. A failed pair
+            // skips its newer pivot; a successful pair consumes both.
+            int newerPos = eligibleCount - 1
+            while newerPos >= 1
+                int newerId = array.get(eligiblePivotIds, newerPos)
+                int olderId = array.get(eligiblePivotIds, newerPos - 1)
+                if f_pairIsValid(olderId, newerId)
+                    f_registerLiquidityPair(sectionId, sectionEnd, olderId, newerId)
+                    newerPos -= 2
+                else
+                    newerPos -= 1
         section.liquidityDirty := false
         array.set(liquiditySections, sectionId, section)
 
@@ -1729,7 +1745,7 @@ f_level2FormingLineExists(string key) =>
                 break
     found
 
-f_recordLevel2HistoricalLiquidityLine(string key, int olderId, int newerId, int olderBar, int newerBar, float level, float newerLevel) =>
+f_recordLevel2HistoricalLiquidityLine(string key, int olderId, int newerId, int olderBar, int newerBar, float level, float newerLevel, int olderTime) =>
     if not f_level2HistoricalLineExists(key)
         int sequenceNumber = na
         if map.contains(level2LineSequenceByKey, key)
@@ -1750,7 +1766,7 @@ f_recordLevel2HistoricalLiquidityLine(string key, int olderId, int newerId, int 
             f_reserveCategoryLabel(liquidityIdLabels, MAX_LIQUIDITY_ID_LABELS)
             idLabel := label.new(x = midpointBar, y = midpointLevel, text = "L2 #" + str.tostring(sequenceNumber), xloc = xloc.bar_index, yloc = yloc.price, style = label.style_none, textcolor = level2LineLabelColor, size = size.small)
             array.push(liquidityIdLabels, idLabel)
-        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, drawing = drawing, idLabel = idLabel)
+        HistoricalLiquidityLine liquidity = HistoricalLiquidityLine.new(sequenceNumber = sequenceNumber, key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, olderPivotTime = olderTime, newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, drawing = drawing, idLabel = idLabel)
         array.push(level2HistoricalLiquidityLines, liquidity)
     0
 
@@ -1767,12 +1783,12 @@ f_registerLevel2LiquidityPair(int olderId, int newerId) =>
         bool newerPivotHuntsSweepHigh = f_highAt(newerBar) == sweepHigh
         int outcome = f_formingLineOutcomeBetween(newerBar, bar_index, level, sweepHigh, newerPivotHuntsSweepHigh)
         if outcome == FORMING_LINE_CONFIRMED
-            f_recordLevel2HistoricalLiquidityLine(key, olderId, newerId, olderBar, newerBar, level, newerLevel)
+            f_recordLevel2HistoricalLiquidityLine(key, olderId, newerId, olderBar, newerBar, level, newerLevel, f_timeAt(olderBar))
         else if outcome == FORMING_LINE_PENDING
             line drawing = na
             if showLevel2LiquidityLines
                 drawing := line.new(x1 = olderBar, y1 = level, x2 = newerBar, y2 = newerLevel, xloc = xloc.bar_index, extend = extend.none, color = level2FormingLineColor, style = line.style_dashed, width = level2LiquidityLineWidth)
-            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, sweepHigh = sweepHigh, lastEvaluatedBar = bar_index, drawing = drawing)
+            FormingLiquidityLine forming = FormingLiquidityLine.new(key = key, sectionId = na, olderPivotId = olderId, newerPivotId = newerId, olderPivotBar = olderBar, olderPivotTime = f_timeAt(olderBar), newerPivotBar = newerBar, level = level, newerPivotLevel = newerLevel, sweepHigh = sweepHigh, lastEvaluatedBar = bar_index, drawing = drawing)
             array.push(level2FormingLiquidityLines, forming)
     0
 
@@ -1784,7 +1800,7 @@ f_updateLevel2FormingLiquidityLines() =>
             if outcome == FORMING_LINE_CONFIRMED
                 if not na(forming.drawing)
                     line.delete(forming.drawing)
-                f_recordLevel2HistoricalLiquidityLine(forming.key, forming.olderPivotId, forming.newerPivotId, forming.olderPivotBar, forming.newerPivotBar, forming.level, forming.newerPivotLevel)
+                f_recordLevel2HistoricalLiquidityLine(forming.key, forming.olderPivotId, forming.newerPivotId, forming.olderPivotBar, forming.newerPivotBar, forming.level, forming.newerPivotLevel, forming.olderPivotTime)
                 array.remove(level2FormingLiquidityLines, lineIndex)
             else if outcome == FORMING_LINE_REMOVED
                 if not na(forming.drawing)
