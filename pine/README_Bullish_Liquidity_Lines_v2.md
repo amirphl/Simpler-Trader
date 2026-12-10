@@ -43,7 +43,7 @@ During the same bar's liquidity reorder, dirty closed windows are reconstructed 
 
 ## Level 1: within-section liquidity
 
-Level 1 considers all eligible bullish pivots inside one BoS or iCHoCH section. It sorts them by actual pivot candle and performs a newest-to-oldest, non-overlapping greedy pairing pass.
+Level 1 considers alive bullish pivots inside one BoS or iCHoCH section, sorted by actual pivot candle. It tests neighboring pivots from newest to oldest. A valid pair consumes both pivots; if the pair fails the preconditions, the newer pivot is skipped and the next neighboring pair is tested. Pending pivots are not Level 1 candidates.
 
 The newest open section is provisional: it is cleared and reconstructed on every completed candle. A closed section is finalized on the same completed bar after pivot transitions, then stays frozen while its boundaries remain unchanged. An iCHoCH whose following BoS is unresolved is rebuilt provisionally until that BoS resolves, then finalized on that same completed bar after pivot processing. A pair that disappears and reappears while its section is open retains its Level 1 ID.
 
@@ -63,7 +63,7 @@ An active structural section is rebuilt on every closed bar because a pivot can 
 
 ## Level 2: cross-section representative liquidity
 
-Level 2 selects exactly one representative from each section: the eligible bullish pivot with the earliest actual pivot candle. It then sorts those representatives by pivot candle and performs the same newest-to-oldest greedy matching pass across representatives from different sections.
+Level 2 selects exactly one representative from each section: the eligible bullish pivot with the earliest actual pivot candle. It then sorts those representatives by pivot candle and performs a newest-to-oldest greedy matching pass across representatives from different sections, searching older representatives for a valid partner.
 
 Level 2 expresses relationships between structural sections, while Level 1 expresses local relationships inside one section. Level 2 is reordered before the current candle's pivot processing:
 
@@ -95,7 +95,7 @@ Every confirmed line can open one independent bullish scenario when price sweeps
 
 Scenario markers include the source line ID: Level 1 uses `BL1?`, `BL1✓`, and `BL1×`; Level 2 uses `BL2?`, `BL2✓`, and `BL2×`. Scenarios continue independently if a provisional Level 1 source line is later removed during revalidation.
 
-Each confirmed or invalidated Type 1 scenario also draws a rectangular region from its liquidity-sweep candle to its resolution candle. The top and bottom enclose the highest high and lowest low over that full interval, including both endpoint candles. Confirmed regions use the confirmed scenario color; invalidated regions use the rejected scenario color, with translucent fills. These are native Pine boxes with horizontal top/bottom edges and vertical sides, so they remain rectangular. Pending scenarios have no region. **Show resolved Type 1 regions** controls these boxes independently of scenario markers. The newest 500 resolved regions are retained; each freezes at resolution and survives removal of its source liquidity line.
+Each confirmed or invalidated Type 1 scenario also draws a rectangular region from its liquidity-sweep candle to its resolution candle. The top and bottom enclose the highest high and lowest low over that full interval, including both endpoint candles. Confirmed regions use the confirmed scenario color; invalidated regions use the rejected scenario color, with translucent fills. These are native Pine boxes with horizontal top/bottom edges and vertical sides, so they remain rectangular. A connector joins the source liquidity line’s first pivot to the left edge of each resolved rectangle. It uses the saved source pivot even if the liquidity line is later removed, and is removed when its rectangle is evicted. Pending scenarios have no region. **Show resolved Type 1 regions** controls these boxes and connectors independently of scenario markers. The newest 500 resolved regions are retained; each freezes at resolution and survives removal of its source liquidity line.
 
 ### Scenario algorithm
 
