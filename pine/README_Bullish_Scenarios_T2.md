@@ -138,6 +138,8 @@ one confirmation event. The zone rearms after that bar; an invalidated zone is n
 
 ## Relationship to Type 1, liquidity reordering, and pivot cleanup
 
+**Disable Type 1 scenarios** defaults to on. Turn it off to create and evaluate Type 1 scenarios and show their labels and resolved regions. Liquidity matching and Type 2 zones are unaffected.
+
 Type 1 and Type 2 are separate scenario records with independent labels and sources. They use the liquidity and pivot registries in a defined closed-bar pipeline.
 
 Scenario creation and evaluation occur before the current candle reorders liquidity lines or mutates pivots. Type 1 therefore opens only from the confirmed-line registry that existed before this candle's reorder. Type 2 sources and existing zones likewise see the pre-reorder liquidity and pre-pivot registries. A newly opened Type 1 scenario does not advance on its sweep bar. A Down-BoS or pivot-origin Type 2 zone may, however, enter and evaluate on its selection bar when that bar both trades strictly above and returns through the upper boundary.
@@ -196,7 +198,7 @@ Pine executes this overlay serially for each completed bar. There are no threads
 ### Level 2 reorder consequences
 
 - Every Level 2 representative identity addition, removal, or replacement removes and rematches all current Level 2 records, including confirmed records. This is a membership update, not a retroactive cancellation of a scenario opened from one of those records.
-- A dirty section whose representative identity is unchanged does not trigger a rematch.
+- A representative’s state, pivot candle, or price change also triggers a rematch; an unchanged representative does not.
 - A line key that reappears reuses its existing sequence number. It may receive a new drawing object and a new place in the per-bar label stack.
 - A removed line is no longer a live liquidity association for future Type 2 reconciliation or target eligibility. A pending Type 1 scenario opened from it remains independent because it stores a source snapshot.
 
