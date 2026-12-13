@@ -25,9 +25,9 @@ TradingView controls object order **between separate indicators** according to t
 
 ## Shared definitions
 
-Bullish pivots are pending, then confirmed or invalidated. A liquidity line is pending/forming, then confirmed or removed. A scenario is pending, then confirmed or rejected.
+Bullish candidates are pending, then confirmed (`ALIVE`) or invalidated before confirmation (`INVALID`). A confirmed pivot becomes `DEAD` when its low is hunted. A liquidity line is pending/forming, then confirmed or removed. A scenario is pending, then confirmed or rejected.
 
-A pair is valid only when its older pivot candle precedes the newer candle, the newer low is higher, the two candle ranges overlap, and its state sequence is `PENDING → ALIVE` or `ALIVE → ALIVE`. A newer pending pivot cannot be the second pivot.
+A pair is valid only when its older pivot candle precedes the newer candle, the newer low is higher, the two candle ranges overlap, and its older and newer endpoint states are `PENDING → ALIVE`, `ALIVE → ALIVE`, `PENDING → DEAD`, or `ALIVE → DEAD`. A newer pending pivot cannot be the second endpoint, a dead pivot cannot be the older endpoint, and an invalidated unconfirmed candidate is ineligible.
 
 The required sweep high is the maximum high from the older pivot candle through the newer pivot candle, inclusive. If the newer pivot supplies that high, it counts as swept on that candle even under strict-touch mode. If the older low and required high are both hunted on one candle, the line is invalidated.
 
@@ -43,7 +43,7 @@ During the same bar's liquidity reorder, dirty closed windows are reconstructed 
 
 ## Level 1: within-section liquidity
 
-Level 1 considers alive bullish pivots inside one BoS or iCHoCH section, sorted by actual pivot candle. It tests neighboring pivots from newest to oldest. A valid pair consumes both pivots; if the pair fails the preconditions, the newer pivot is skipped and the next neighboring pair is tested. Pending pivots are not Level 1 candidates.
+Level 1 considers pending, alive, and dead bullish pivots inside one BoS or iCHoCH section, sorted by actual pivot candle. It tests neighboring pivots from newest to oldest. A valid pair consumes both pivots; if the pair fails the preconditions, the newer pivot is skipped and the next neighboring pair is tested.
 
 The newest open section is provisional: it is cleared and reconstructed on every completed candle. A closed section is finalized on the same completed bar after pivot transitions, then stays frozen while its boundaries remain unchanged. An iCHoCH whose following BoS is unresolved is rebuilt provisionally until that BoS resolves, then finalized on that same completed bar after pivot processing. A pair that disappears and reappears while its section is open retains its Level 1 ID.
 
@@ -68,14 +68,14 @@ Level 2 selects exactly one representative from each section: the eligible bulli
 Level 2 expresses relationships between structural sections, while Level 1 expresses local relationships inside one section. Level 2 is reordered before the current candle's pivot processing:
 
 - Every representative identity addition, removal, or replacement clears and rematches the complete current Level 2 registry from all current representatives.
-- A dirty section whose representative identity is unchanged does not trigger a rematch.
+- A representative’s state, pivot candle, or price change also triggers a rematch; an unchanged representative does not.
 - Full rematching applies to both forming and confirmed records and preserves global newest-to-oldest, non-overlapping greedy pairing. Reappearing keys retain their assigned Level 2 sequence IDs.
 
 Removing a confirmed Level 2 line does not cancel a Type 1 scenario that it already opened. That scenario retains its source-line snapshot and remains pending until its normal rules confirm or reject it.
 
 ### Reordering cautions and side effects
 
-Level 1 clears and rebuilds the newest active BoS/iCHoCH section on every completed bar, using the pivot registry available before that bar's pivot processing. Level 2 uses a complete rematch after any representative identity change because replacing one representative can cascade through older greedy partner choices.
+Level 1 clears and rebuilds the newest active BoS/iCHoCH section on every completed bar, using the pivot registry available before that bar's pivot processing. Level 2 uses a complete rematch after any representative identity or state, candle, or price change because replacing one representative can cascade through older greedy partner choices.
 
 A representative replacement removes the complete Level 2 registry and rematches using each section's current oldest eligible pivot; obsolete pairs cannot survive that pass.
 
@@ -90,6 +90,8 @@ For a section that closes on the current structural bar, Level 1 finalization ru
 Removing a line deletes its visual line and ID label and removes its live association. It does not erase its key-to-sequence-ID mapping, so a later reappearing pair uses the same `L2 #id`. It also does not delete an already-pending Type 1 scenario. Conversely, a line added by reordering cannot open a Type 1 scenario until a later bar, because scenario opening occurs before reordering on the current bar.
 
 ## Bullish scenarios
+
+**Disable Type 1 scenarios** defaults to on. Turn it off to create and evaluate Type 1 scenarios and show their labels and resolved regions. Liquidity matching and Type 2 zones are unaffected.
 
 Every confirmed line can open one independent bullish scenario when price sweeps its stored older-pivot-low level. Pending/forming lines cannot open scenarios. Level 1 and Level 2 source keys are namespaced, so matching pivot pairs in the two levels can each open their own scenario without collision.
 
