@@ -50,6 +50,7 @@ level2HistoricalLineColor = input.color(color.fuchsia, "Confirmed line color", g
 level2FormingLineColor = input.color(color.yellow, "Pending/forming line color", group = "Level 2 liquidity lines")
 level2LineLabelColor = input.color(color.fuchsia, "ID label color", group = "Level 2 liquidity lines")
 
+disableType1Scenarios = input.bool(true, "Disable Type 1 scenarios", group = "Bullish scenarios")
 showBullishScenarios = input.bool(true, "Show bullish scenarios", group = "Bullish scenarios")
 showScenarioRegions = input.bool(true, "Show resolved Type 1 regions", group = "Bullish scenarios")
 scenarioPendingColor = input.color(color.orange, "Pending scenario color", group = "Bullish scenarios")
@@ -157,6 +158,9 @@ type LiquiditySection
     // A retrospective structural origin can shorten and reconstruct it.
     bool liquidityFinalized
     int representativePivotId
+    int representativeState
+    int representativeBar
+    float representativeLevel
     bool representativeDirty
 
 // Immutable identity includes the candidate IDs and the pivot candles. A
@@ -285,6 +289,8 @@ var array<int> pendingBullishPivotIds = array.new_int()
 // Complete live bullish-pivot registry: PENDING potential pivots plus ALIVE
 // confirmed pivots. Invalidated and hunted pivots are removed immediately.
 var array<int> activeBullishPivotIds = array.new_int()
+// Hunted confirmed pivots remain available as newer liquidity endpoints.
+var array<int> deadBullishPivotIds = array.new_int()
 var array<BosRec> bosRecords = array.new<BosRec>()
 var array<ChochTrack> chochTracks = array.new<ChochTrack>()
 var array<IndependentChochRec> independentChochRecords = array.new<IndependentChochRec>()
@@ -424,12 +430,12 @@ f_pivotCandle(Pivot p) =>
     p.state == PENDING ? p.runningMinBar : p.pivotBar
 
 f_pivotIsEligible(Pivot p, int sectionStart, int sectionEnd) =>
-    bool pendingOrAlive = p.state == PENDING or p.state == ALIVE
+    bool eligibleState = p.state == PENDING or p.state == ALIVE or p.state == DEAD
     int pivotBar = f_pivotCandle(p)
     // Section membership follows the actual pivot candle. Candidate creation
     // and confirmation bars are intentionally irrelevant to this decision.
     bool insideSection = not na(pivotBar) and pivotBar >= sectionStart and pivotBar <= sectionEnd
-    pendingOrAlive and not p.hunted and insideSection and not na(f_pivotLevel(p))
+    eligibleState and insideSection and not na(f_pivotLevel(p))
 
 // Each non-pivot label category has its own independent retention limit.
 f_reserveCategoryLabel(array<label> labels, int limit) =>
@@ -488,6 +494,7 @@ f_destroyPivot(int pivotId) =>
         f_removeInt(activeBullishPivotIds, pivotId)
         p.state := DEAD
         p.hunted := true
+        array.push(deadBullishPivotIds, pivotId)
         if not na(p.marker)
             label.set_text(p.marker, "×")
             label.set_textcolor(p.marker, deadColor)
@@ -749,10 +756,9 @@ f_candlesIntersect(int olderBar, int newerBar) =>
     intersects
 
 f_pendingPairIsAllowed(Pivot older, Pivot newer) =>
-    // The historical state table permits only ALIVE -> ALIVE and
-    // PENDING -> ALIVE. In particular, an ALIVE pivot can never be paired
-    // with a newer pivot that is still only potential.
-    (older.state == ALIVE and newer.state == ALIVE) or (older.state == PENDING and newer.state == ALIVE)
+    // The older endpoint must still be pending or alive. The newer endpoint
+    // must have confirmed, and may subsequently have been hunted.
+    (older.state == PENDING or older.state == ALIVE) and (newer.state == ALIVE or newer.state == DEAD)
 
 // Match chronology is defined by the actual pivot candle, never by the bar
 // where a candidate was created or later confirmed. A pending pivot uses its
@@ -967,7 +973,7 @@ f_scenarioMarkerText(int sourceLevel, int lineSequenceNumber, string status) =>
     (sourceLevel == 2 ? "BL2" : "BL1") + status + " #" + str.tostring(lineSequenceNumber)
 
 f_openBullishScenarios(bool isRed) =>
-    if array.size(historicalLiquidityLines) > 0
+    if not disableType1Scenarios and array.size(historicalLiquidityLines) > 0
         for lineIndex = 0 to array.size(historicalLiquidityLines) - 1
             HistoricalLiquidityLine liquidity = array.get(historicalLiquidityLines, lineIndex)
             if not map.contains(scenarioSequenceBySourceLineKey, liquidity.key) and f_lowHunted(low, liquidity.level)
@@ -988,7 +994,7 @@ f_openBullishScenarios(bool isRed) =>
 // Level 2 uses the same scenario state machine, but its source keys are
 // namespaced, so a Level 1 and Level 2 line can never suppress each other.
 f_openLevel2BullishScenarios(bool isRed) =>
-    if array.size(level2HistoricalLiquidityLines) > 0
+    if not disableType1Scenarios and array.size(level2HistoricalLiquidityLines) > 0
         for lineIndex = 0 to array.size(level2HistoricalLiquidityLines) - 1
             HistoricalLiquidityLine liquidity = array.get(level2HistoricalLiquidityLines, lineIndex)
             if not map.contains(scenarioSequenceBySourceLineKey, liquidity.key) and f_lowHunted(low, liquidity.level)
@@ -1007,7 +1013,7 @@ f_openLevel2BullishScenarios(bool isRed) =>
                 map.put(scenarioSequenceBySourceLineKey, liquidity.key, scenario.sequenceNumber)
 
 f_updateBullishScenarios(bool isGreen, bool isRed) =>
-    if array.size(bullishScenarios) > 0
+    if not disableType1Scenarios and array.size(bullishScenarios) > 0
         for scenarioIndex = 0 to array.size(bullishScenarios) - 1
             BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
             if scenario.state == 0 and bar_index > scenario.sweepBar
@@ -1063,7 +1069,7 @@ f_updateBullishScenarios(bool isGreen, bool isRed) =>
 // This runs after the mirrored bearish detector, so immediate confirmations are
 // visible and several scenarios may safely share the same candidate.
 f_resolveScenarioBearishPivots(int createdPivotId, bool isGreen) =>
-    if array.size(bullishScenarios) > 0
+    if not disableType1Scenarios and array.size(bullishScenarios) > 0
         for scenarioIndex = 0 to array.size(bullishScenarios) - 1
             BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
             if scenario.state == 0 and scenario.phase == SCENARIO_AWAIT_PIVOT
@@ -1115,7 +1121,7 @@ f_registerRegionBox(box drawing) =>
 // Freeze one axis-aligned box when either scenario resolution path completes.
 // Time coordinates also support scenarios whose sweep is over 10,000 bars old.
 f_drawResolvedScenarioRegions() =>
-    if showScenarioRegions and array.size(bullishScenarios) > 0
+    if not disableType1Scenarios and showScenarioRegions and array.size(bullishScenarios) > 0
         for scenarioIndex = 0 to array.size(bullishScenarios) - 1
             BullishScenario scenario = array.get(bullishScenarios, scenarioIndex)
             if scenario.state != 0 and na(scenario.region)
@@ -1640,12 +1646,18 @@ f_rebuildLiquiditySection(int sectionId) =>
             for livePos = 0 to array.size(activeBullishPivotIds) - 1
                 int pivotId = array.get(activeBullishPivotIds, livePos)
                 Pivot pivot = array.get(candidates, pivotId)
-                if pivot.state == ALIVE and f_pivotIsEligible(pivot, section.startBar, sectionEnd)
+                if f_pivotIsEligible(pivot, section.startBar, sectionEnd)
+                    array.push(eligiblePivotIds, pivotId)
+        if array.size(deadBullishPivotIds) > 0
+            for deadPos = 0 to array.size(deadBullishPivotIds) - 1
+                int pivotId = array.get(deadBullishPivotIds, deadPos)
+                Pivot pivot = array.get(candidates, pivotId)
+                if f_pivotIsEligible(pivot, section.startBar, sectionEnd)
                     array.push(eligiblePivotIds, pivotId)
         f_sortPivotIdsByCandle(eligiblePivotIds)
         int eligibleCount = array.size(eligiblePivotIds)
         if eligibleCount >= 2
-            // Only neighboring alive pivots are candidates. A failed pair
+            // Only neighboring eligible pivots are candidates. A failed pair
             // skips its newer pivot; a successful pair consumes both.
             int newerPos = eligibleCount - 1
             while newerPos >= 1
@@ -1705,6 +1717,13 @@ f_oldestLevel2RepresentativePivotId(LiquiditySection section) =>
             if f_pivotIsEligible(pivot, section.startBar, sectionEnd)
                 if na(representativeId) or f_pivotComesBefore(pivotId, representativeId)
                     representativeId := pivotId
+    if not na(sectionEnd) and array.size(deadBullishPivotIds) > 0
+        for deadPos = 0 to array.size(deadBullishPivotIds) - 1
+            int pivotId = array.get(deadBullishPivotIds, deadPos)
+            Pivot pivot = array.get(candidates, pivotId)
+            if f_pivotIsEligible(pivot, section.startBar, sectionEnd)
+                if na(representativeId) or f_pivotComesBefore(pivotId, representativeId)
+                    representativeId := pivotId
     representativeId
 
 f_refreshLevel2Representatives() =>
@@ -1716,10 +1735,22 @@ f_refreshLevel2Representatives() =>
                 int previousId = section.representativePivotId
                 int currentId = f_oldestLevel2RepresentativePivotId(section)
                 bool identityChanged = (na(previousId) and not na(currentId)) or (not na(previousId) and na(currentId)) or (not na(previousId) and not na(currentId) and previousId != currentId)
+                int currentState = na
+                int currentBar = na
+                float currentLevel = na
+                if not na(currentId)
+                    Pivot representative = array.get(candidates, currentId)
+                    currentState := representative.state
+                    currentBar := f_pivotCandle(representative)
+                    currentLevel := f_pivotLevel(representative)
+                bool detailsChanged = not na(currentId) and not identityChanged and (na(section.representativeState) or currentState != section.representativeState or currentBar != section.representativeBar or currentLevel != section.representativeLevel)
                 section.representativePivotId := currentId
+                section.representativeState := currentState
+                section.representativeBar := currentBar
+                section.representativeLevel := currentLevel
                 section.representativeDirty := false
                 array.set(liquiditySections, sectionId, section)
-                changed := changed or identityChanged
+                changed := changed or identityChanged or detailsChanged
     changed
 
 f_level2LineKey(int olderId, int olderBar, int newerId, int newerBar) =>
