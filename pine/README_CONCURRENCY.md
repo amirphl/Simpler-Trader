@@ -35,7 +35,7 @@ membership.
 
 - Level 2 reorder support:
   - Every representative identity addition, removal, or replacement removes and recomputes the complete current Level 2 registry, including confirmed and forming records.
-  - A dirty section whose representative identity is unchanged does not trigger a rematch.
+  - A representative’s state, pivot candle, or price change also triggers a rematch; an unchanged representative does not.
   - Full rematching preserves global newest-to-oldest greedy pairing; replacing one representative can cascade through older pairs.
   - Preserve existing Type 1 scenarios opened from any removed confirmed Level 2 line as immutable source snapshots; do not cancel or rebind them.
   - Maintain line-key sequence IDs when a key reappears, while removing obsolete drawings and active membership records.
