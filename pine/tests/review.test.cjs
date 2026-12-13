@@ -60,6 +60,10 @@ async function runPine(name, bars, transform = (source) => source) {
   return pine.run(transform(readSource(name)));
 }
 
+function enableType1(source) {
+  return source.replace('input.bool(true, "Disable Type 1 scenarios"', 'input.bool(false, "Disable Type 1 scenarios"');
+}
+
 function enableDebug(source) {
   return source.replace('input.bool(false, "Show debug values', 'input.bool(true, "Show debug values');
 }
@@ -308,7 +312,7 @@ test("liquidity scenarios follow the first new bearish candidate without an extr
       const pool = sourceLevel === 1 ? "historicalLiquidityLines" : "level2HistoricalLiquidityLines";
       const resolved = fixture.states.at(-1) !== 0;
       const bars = resolved ? [...fixture.bars, [100, 120, 1, 110]] : fixture.bars;
-      const context = await runPine(name, makeBars(bars), (source) => source
+      const context = await runPine(name, makeBars(bars), (source) => enableType1(source)
         .replace('input.bool(false, "Touch counts as hunt"', `input.bool(${fixture.touch ? "true" : "false"}, "Touch counts as hunt"`)
         .replace(
         "    f_openBullishScenarios(red)",
@@ -424,7 +428,7 @@ for (const name of richScriptNames) test(`${name}: ownership diagnostics preserv
 
 test("Type 1 regions and Type 2 zones share a bounded box budget without reviving evicted drawings", async () => {
   const context = await runPine("Bullish_Scenarios_T2.pine", makeBars(Array.from({length: 5}, () => [10, 11, 9, 10])), (source) =>
-    source.replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 2") + `
+    enableType1(source).replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 2") + `
 if bar_index == 1
     box drawing = box.new(left = time, top = high, right = time, bottom = low, xloc = xloc.bar_time)
     f_registerRegionBox(drawing)
@@ -785,7 +789,7 @@ if barstate.islast
 
 for (const name of richScriptNames) test(`${name}: resolved Type 1 connector uses the saved source and follows box retention`, async () => {
   const context = await runPine(name, makeBars([[10, 12, 9, 11], [11, 13, 10, 12], [12, 14, 11, 13]]), (source) =>
-    source.replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 1") + `
+    enableType1(source).replace("int MAX_REGION_BOXES = 500", "int MAX_REGION_BOXES = 1") + `
 if barstate.islast
     array.push(bullishScenarios, BullishScenario.new(state = 1, sourcePivotTime = 0, liquidityLevel = 9, sweepTime = 3600000, regionHigh = 13, regionLow = 10, region = na))
     f_drawResolvedScenarioRegions()
@@ -825,4 +829,89 @@ if barstate.islast
 `);
   assert.ok(context.plots["Test marker below"].data.at(-1).value <= 5, JSON.stringify(context.plots["Test marker below"].data));
   assert.ok(context.plots["Test marker above"].data.at(-1).value >= 20);
+});
+
+for (const name of richScriptNames) test(`${name}: pending or alive older pivots can match alive or dead newer pivots`, async (t) => {
+  for (const [olderState, newerState, expected] of [
+    ["PENDING", "ALIVE", 1], ["ALIVE", "ALIVE", 1],
+    ["PENDING", "DEAD", 1], ["ALIVE", "DEAD", 1],
+    ["DEAD", "ALIVE", 0], ["ALIVE", "PENDING", 0], ["ALIVE", "INVALID", 0],
+  ]) await t.test(`${olderState} to ${newerState}`, async () => {
+    const context = await runPine(name, makeBars([[10, 15, 9, 12], [11, 16, 10, 13], [12, 17, 11, 14]]), (source) => source + `
+if barstate.islast
+    array.clear(liquiditySections)
+    array.clear(candidates)
+    array.clear(activeBullishPivotIds)
+    array.clear(deadBullishPivotIds)
+    array.clear(historicalLiquidityLines)
+    array.clear(formingLiquidityLines)
+    array.push(candidates, Pivot.new(createdBar = 0, runningMin = 9, runningMinBar = 0, pivotLow = 9, pivotBar = 0, state = ${olderState}, hunted = false))
+    array.push(candidates, Pivot.new(createdBar = 1, runningMin = 10, runningMinBar = 1, pivotLow = 10, pivotBar = 1, state = ${newerState}, hunted = ${newerState === "DEAD" ? "true" : "false"}))
+    if ${olderState} == DEAD
+        array.push(deadBullishPivotIds, 0)
+    else
+        array.push(activeBullishPivotIds, 0)
+    if ${newerState} == DEAD
+        array.push(deadBullishPivotIds, 1)
+    else
+        array.push(activeBullishPivotIds, 1)
+    int sectionId = f_addBosSection(0, false)
+    f_rebuildLiquiditySection(sectionId)
+    plot(f_pairIsValid(0, 1) ? 1 : 0, "Test pair valid")
+    plot(array.size(historicalLiquidityLines) + array.size(formingLiquidityLines), "Test pair records")
+`);
+    assert.equal(context.plots["Test pair valid"].data.at(-1).value, expected);
+    assert.equal(context.plots["Test pair records"].data.at(-1).value, expected);
+  });
+});
+
+for (const name of richScriptNames) test(`${name}: hunted representative stays eligible and triggers Level 2 rematching`, async () => {
+  const context = await runPine(name, makeBars([[10, 15, 9, 12], [11, 16, 10, 13], [12, 17, 11, 14]]), (source) => source + `
+if barstate.islast
+    array.clear(liquiditySections)
+    array.clear(candidates)
+    array.clear(activeBullishPivotIds)
+    array.clear(deadBullishPivotIds)
+    array.clear(level2HistoricalLiquidityLines)
+    array.clear(level2FormingLiquidityLines)
+    array.push(candidates, Pivot.new(createdBar = 0, pivotLow = 9, pivotBar = 0, state = ALIVE, hunted = false))
+    array.push(candidates, Pivot.new(createdBar = 1, pivotLow = 10, pivotBar = 1, state = ALIVE, hunted = false))
+    array.push(activeBullishPivotIds, 0)
+    array.push(activeBullishPivotIds, 1)
+    array.push(liquiditySections, LiquiditySection.new(id = 0, startBar = 0, endBar = 0, active = false, representativeDirty = true))
+    array.push(liquiditySections, LiquiditySection.new(id = 1, startBar = 1, endBar = 2, active = false, representativeDirty = true))
+    bool firstChange = f_refreshLevel2Representatives()
+    f_destroyPivot(1)
+    bool deadChange = f_refreshLevel2Representatives()
+    LiquiditySection newerSection = array.get(liquiditySections, 1)
+    f_matchLevel2Representatives()
+    plot(firstChange ? 1 : 0, "Test initial change")
+    plot(deadChange ? 1 : 0, "Test dead change")
+    plot(newerSection.representativePivotId, "Test representative")
+    plot(array.size(deadBullishPivotIds), "Test dead registry")
+    plot(array.size(level2HistoricalLiquidityLines) + array.size(level2FormingLiquidityLines), "Test level 2 pairs")
+`);
+  for (const [title, expected] of [["Test initial change", 1], ["Test dead change", 1], ["Test representative", 1], ["Test dead registry", 1], ["Test level 2 pairs", 1]]) {
+    assert.equal(context.plots[title].data.at(-1).value, expected, title);
+  }
+});
+
+for (const name of richScriptNames) test(`${name}: Type 1 scenarios are disabled by default and can be enabled`, async (t) => {
+  for (const disabled of [true, false]) await t.test(disabled ? "default disabled" : "enabled", async () => {
+    const context = await runPine(name, makeBars([[10, 12, 9, 11], [11, 12, 8, 10]]), (source) =>
+      (disabled ? source : enableType1(source)) + `
+if barstate.islast
+    array.clear(historicalLiquidityLines)
+    array.clear(level2HistoricalLiquidityLines)
+    array.clear(bullishScenarios)
+    array.push(historicalLiquidityLines, HistoricalLiquidityLine.new(sequenceNumber = 1, key = "flag-test-l1", level = 9))
+    array.push(level2HistoricalLiquidityLines, HistoricalLiquidityLine.new(sequenceNumber = 1, key = "flag-test-l2", level = 9))
+    f_openBullishScenarios(true)
+    f_openLevel2BullishScenarios(true)
+    plot(array.size(bullishScenarios), "Test flag scenario count")
+    plot(array.size(historicalLiquidityLines) + array.size(level2HistoricalLiquidityLines), "Test flag source count")
+`);
+    assert.equal(context.plots["Test flag scenario count"].data.at(-1).value, disabled ? 0 : 2);
+    assert.equal(context.plots["Test flag source count"].data.at(-1).value, 2);
+  });
 });
